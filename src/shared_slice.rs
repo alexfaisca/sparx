@@ -865,12 +865,12 @@ impl<T> SharedSliceMut<T> {
         // a new file, rather than the old one truncated: whoever still maps the old one (another
         // instance of the graph, an earlier result) keeps it, intact
         let file = create_new_file(mfn)?;
-        let file_len = (if mmapped { len } else { 1 }
-            * if size_of::<T>() == 0 {
-                1
-            } else {
-                size_of::<T>()
-            }) as u64;
+        // checked (once per allocation, not per element): `len` may come from an input's header,
+        // and a wrapped size would map fewer bytes than the view's `len` covers
+        let file_len = (if mmapped { len } else { 1 })
+            .checked_mul(size_of::<T>().max(1))
+            .ok_or_else(|| format!("error {len} elements of {} bytes overflow", size_of::<T>()))?
+            as u64;
         file.set_len(file_len)?;
 
         let mut mmap = unsafe { MmapOptions::new().map_mut(&file)? };
