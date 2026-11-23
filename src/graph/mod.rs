@@ -4604,6 +4604,30 @@ mod test {
         }
     }
 
+    /// Cross-checks `check_neighbor` against a linear scan, for every pair of nodes (and ids past
+    /// the last node).
+    ///
+    /// Historical bug: the binary search took the row's exclusive end as inclusive, so an empty
+    /// row (nodes 2 and 4 here) "contained" the next row's first neighbour (`check_neighbor(2, 0)`
+    /// was `Some(4)`), and the last node's search (node 5) read past the neighbours map.
+    #[test]
+    fn check_neighbor_matches_linear_scan() {
+        let graph = build_degree_test_graph();
+
+        for u in 0..graph.size() {
+            let row: Vec<usize> = graph.neighbours(u).unwrap().collect();
+            let start = graph.index_node(u).start;
+            for v in 0..graph.size() + 2 {
+                let expected = row.iter().position(|&w| w == v).map(|i| start + i);
+                assert_eq!(
+                    graph.check_neighbor(u, v),
+                    expected,
+                    "check_neighbor({u}, {v}) mismatch"
+                );
+            }
+        }
+    }
+
     /// Cross-checks `iter_neighbors_with_offset`/`walk_neighbors_with_offset` --- which pair each
     /// neighbour with its exact flat edge-array position --- against
     /// [`GraphMemoryMap::index_node`] (the position range) zipped with the trusted neighbour

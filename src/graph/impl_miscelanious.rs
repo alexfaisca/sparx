@@ -19,20 +19,17 @@ impl<
 
         let mut floor = unsafe { (self.index.as_ptr() as *const Ix).add(u).read().index() };
         let mut ceil = unsafe { (self.index.as_ptr() as *const Ix).add(u + 1).read().index() };
-        // binary search on neighbours w, where w < v
-        loop {
-            // may happen if u + 1 overflows
-            if floor > ceil {
-                return None;
-            }
+        // binary search for `v` in `u`'s (sorted) row, the half-open `floor..ceil`
+        while floor < ceil {
             let m = floor + (ceil - floor) / 2;
             let dest = unsafe { (self.graph.as_ptr() as *const Ix).add(m).read().index() };
             match dest.cmp(&v) {
-                std::cmp::Ordering::Equal => break Some(m),
-                std::cmp::Ordering::Greater => ceil = m - 1,
+                std::cmp::Ordering::Equal => return Some(m),
+                std::cmp::Ordering::Greater => ceil = m,
                 std::cmp::Ordering::Less => floor = m + 1,
             }
         }
+        None
     }
 
     pub(super) fn is_triangle_impl(&self, u: usize, v: usize, w: usize) -> Option<(usize, usize)> {
