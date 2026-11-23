@@ -58,6 +58,8 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
 * `check_neighbor` took the end of a node's neighbours as their last, so it found the next node's
   first neighbour among an empty node's, and read past the neighbours map searching the last
   node's.
+* The GGCAT parser kept its batches' FST paths as `String`s in zeroed, memory mapped memory: not a
+  valid `String`, and a batch past the expected count written out of bounds.
 * Biconnectivity was wrong on graphs with as many nodes as their `Ix` can number (`Ix::MAX + 1`:
   256 at `u8`), whose last node was taken for the search trees' "no parent" marker.
 * The unweighted clustering coefficients and transitivity of multigraphs counted triangles once

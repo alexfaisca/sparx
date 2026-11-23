@@ -9,7 +9,6 @@ use crate::shared_slice::{AbstractedProceduralMemoryMut, SharedSliceMut};
 use num_cpus::get_physical;
 use portable_atomic::{AtomicUsize, Ordering};
 use std::{
-    fs::OpenOptions,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -446,20 +445,12 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
 
         let batch_num = Arc::new(AtomicUsize::new(0));
         let batch_size = self.batch.unwrap_or(Self::DEFAULT_BATCHING_SIZE);
-        let max_batches = node_count.div_ceil(threads) + threads;
-        let h_fn = Self::init_cache_file_from_id_or_random(
-            &self.cache_id()?,
-            FileType::Helper(H::H),
-            Some(0),
-        )?;
-        let batch_path_bufs_file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .read(true)
-            .write(true)
-            .open(&h_fn)?;
-        let batch_path_bufs =
-            AbstractedProceduralMemoryMut::<String>::from_file(&batch_path_bufs_file, max_batches)?;
+        // every thread emits full batches of `batch_size` nodes, and at most one partial one last
+        let max_batches = node_count.div_ceil(batch_size.max(1)) + threads;
+        // each batch's FST file path, set once by the thread that built it
+        let batch_paths: Vec<std::sync::OnceLock<String>> = (0..max_batches)
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
         let in_fst = { move |u| in_fst(u) };
 
         if !N::is_labeled() && !E::is_labeled() {
@@ -477,7 +468,7 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                 {
                     let cache = &self;
                     let batch_num = batch_num.clone();
-                    let mut batch_path_bufs = batch_path_bufs.shared_slice();
+                    let batch_paths = &batch_paths;
                     move |c_b| {
                         let batch = batch_num.fetch_add(1, Ordering::Relaxed);
                         let tmp_fst = cache.build_batch_fst(c_b, batch).map_err(
@@ -485,12 +476,18 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                                 format!("error building fst batch: {e}").into()
                             },
                         )?;
-                        *batch_path_bufs.get_mut(batch) = tmp_fst
+                        let path = tmp_fst
                             .to_str()
                             .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
                                 "error getting fst batch pathbuf str".into()
                             })?
                             .to_string();
+                        batch_paths
+                            .get(batch)
+                            .and_then(|slot| slot.set(path).ok())
+                            .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
+                                format!("error recording fst batch {batch}'s path").into()
+                            })?;
                         Ok(())
                     }
                 },
@@ -514,7 +511,7 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                 {
                     let cache = &self;
                     let batch_num = batch_num.clone();
-                    let mut batch_path_bufs = batch_path_bufs.shared_slice();
+                    let batch_paths = &batch_paths;
                     move |c_b| {
                         let batch = batch_num.fetch_add(1, Ordering::Relaxed);
                         let tmp_fst = cache.build_batch_fst(c_b, batch).map_err(
@@ -522,12 +519,18 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                                 format!("error building fst batch: {e}").into()
                             },
                         )?;
-                        *batch_path_bufs.get_mut(batch) = tmp_fst
+                        let path = tmp_fst
                             .to_str()
                             .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
                                 "error getting fst batch pathbuf str".into()
                             })?
                             .to_string();
+                        batch_paths
+                            .get(batch)
+                            .and_then(|slot| slot.set(path).ok())
+                            .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
+                                format!("error recording fst batch {batch}'s path").into()
+                            })?;
                         Ok(())
                     }
                 },
@@ -554,7 +557,7 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                 {
                     let cache = &self;
                     let batch_num = batch_num.clone();
-                    let mut batch_path_bufs = batch_path_bufs.shared_slice();
+                    let batch_paths = &batch_paths;
                     move |c_b| {
                         let batch = batch_num.fetch_add(1, Ordering::Relaxed);
                         let tmp_fst = cache.build_batch_fst(c_b, batch).map_err(
@@ -562,12 +565,18 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                                 format!("error building fst batch: {e}").into()
                             },
                         )?;
-                        *batch_path_bufs.get_mut(batch) = tmp_fst
+                        let path = tmp_fst
                             .to_str()
                             .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
                                 "error getting fst batch pathbuf str".into()
                             })?
                             .to_string();
+                        batch_paths
+                            .get(batch)
+                            .and_then(|slot| slot.set(path).ok())
+                            .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
+                                format!("error recording fst batch {batch}'s path").into()
+                            })?;
                         Ok(())
                     }
                 },
@@ -596,7 +605,7 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                 {
                     let cache = &self;
                     let batch_num = batch_num.clone();
-                    let mut batch_path_bufs = batch_path_bufs.shared_slice();
+                    let batch_paths = &batch_paths;
                     move |c_b| {
                         let batch = batch_num.fetch_add(1, Ordering::Relaxed);
                         let tmp_fst = cache.build_batch_fst(c_b, batch).map_err(
@@ -604,12 +613,18 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                                 format!("error building fst batch: {e}").into()
                             },
                         )?;
-                        *batch_path_bufs.get_mut(batch) = tmp_fst
+                        let path = tmp_fst
                             .to_str()
                             .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
                                 "error getting fst batch pathbuf str".into()
                             })?
                             .to_string();
+                        batch_paths
+                            .get(batch)
+                            .and_then(|slot| slot.set(path).ok())
+                            .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
+                                format!("error recording fst batch {batch}'s path").into()
+                            })?;
                         Ok(())
                     }
                 },
@@ -629,13 +644,11 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
 
         // merge all batch FSTs into option
         let mut tmp_fsts = Vec::new();
-        batch_path_bufs
-            .slice(0, batch_num.load(Ordering::Relaxed))
-            .ok_or_else(|| -> Box<dyn std::error::Error> {
-                "error getting pathbuf strings as slice".into()
-            })?
+        batch_paths
             .iter()
+            .take(batch_num.load(Ordering::Relaxed))
             .try_for_each(|s| -> Result<(), Box<dyn std::error::Error>> {
+                let s = s.get().ok_or("error a batch's fst path is missing")?;
                 tmp_fsts.push(PathBuf::from_str(s)?);
                 Ok(())
             })?;
@@ -645,8 +658,6 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
         for batch_file in tmp_fsts {
             std::fs::remove_file(batch_file)?;
         }
-        // Cleanup temp batch filenames file
-        std::fs::remove_file(&h_fn)?;
 
         Ok(())
     }
@@ -663,20 +674,16 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
         }
 
         let batch_num = Arc::new(AtomicUsize::new(0));
-        let max_batches = self.index_bytes.saturating_sub(1).div_ceil(threads) + threads;
-        let h_fn = Self::init_cache_file_from_id_or_random(
-            &self.cache_id()?,
-            FileType::Helper(H::H),
-            Some(0),
-        )?;
-        let batch_path_bufs_file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .read(true)
-            .write(true)
-            .open(&h_fn)?;
-        let batch_path_bufs =
-            AbstractedProceduralMemoryMut::<String>::from_file(&batch_path_bufs_file, max_batches)?;
+        // every thread emits full batches of `batch_size` nodes, and at most one partial one last
+        let max_batches = self
+            .index_bytes
+            .saturating_sub(1)
+            .div_ceil(batch_size.max(1))
+            + threads;
+        // each batch's FST file path, set once by the thread that built it
+        let batch_paths: Vec<std::sync::OnceLock<String>> = (0..max_batches)
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
         let in_fst = { move |u| in_fst(u) };
 
         Self::parallel_only_meta_labels_parse_ggcat_bytes_mmap_with(
@@ -685,7 +692,7 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
             {
                 let cache = &self;
                 let batch_num = batch_num.clone();
-                let mut batch_path_bufs = batch_path_bufs.shared_slice();
+                let batch_paths = &batch_paths;
                 move |c_b| {
                     let batch = batch_num.fetch_add(1, Ordering::Relaxed);
                     let tmp_fst = cache.build_batch_fst(c_b, batch).map_err(
@@ -693,12 +700,18 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
                             format!("error building fst batch: {e}").into()
                         },
                     )?;
-                    *batch_path_bufs.get_mut(batch) = tmp_fst
+                    let path = tmp_fst
                         .to_str()
                         .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
                             "error getting fst batch pathbuf str".into()
                         })?
                         .to_string();
+                    batch_paths
+                        .get(batch)
+                        .and_then(|slot| slot.set(path).ok())
+                        .ok_or_else(|| -> Box<dyn std::error::Error + Send + Sync> {
+                            format!("error recording fst batch {batch}'s path").into()
+                        })?;
                     Ok(())
                 }
             },
@@ -712,13 +725,11 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
 
         // merge all batch FSTs into option
         let mut tmp_fsts = Vec::new();
-        batch_path_bufs
-            .slice(0, batch_num.load(Ordering::Relaxed))
-            .ok_or_else(|| -> Box<dyn std::error::Error> {
-                "error getting pathbuf strings as slice".into()
-            })?
+        batch_paths
             .iter()
+            .take(batch_num.load(Ordering::Relaxed))
             .try_for_each(|s| -> Result<(), Box<dyn std::error::Error>> {
+                let s = s.get().ok_or("error a batch's fst path is missing")?;
                 tmp_fsts.push(PathBuf::from_str(s)?);
                 Ok(())
             })?;
@@ -728,8 +739,6 @@ impl<N: super::N, E: super::E, Ix: super::IndexType> GraphCache<N, E, Ix> {
         for batch_file in tmp_fsts {
             std::fs::remove_file(batch_file)?;
         }
-        // Cleanup temp batch filenames file
-        std::fs::remove_file(&h_fn)?;
 
         Ok(())
     }
@@ -749,6 +758,47 @@ mod test {
             writeln!(f, "ACGT").unwrap();
         }
         f.flush().unwrap();
+    }
+
+    /// Parsing with an FST of metalabels, in batches of one node (so several threads build batch
+    /// FSTs, whose paths are collected and merged): every node's metalabel maps to it.
+    #[test]
+    fn ggcat_parser_builds_the_metalabel_fst_from_batches() {
+        let dir = unique_test_dir("ggcat_fst_test");
+        let _fixture = crate::graph::test_utils::CacheGuard::dir(dir.clone());
+        std::fs::create_dir_all(&dir).expect("error creating tmp dir");
+        let path = dir.join("tiny.txt");
+        let sequences = ["AAAA", "CCCC", "GGGG", "TTTT"];
+        {
+            let mut f = std::fs::File::create(&path).expect("error creating ggcat fixture");
+            for (id, seq) in sequences.iter().enumerate() {
+                writeln!(f, ">{id} 31 1 x:x:{}", (id + 1) % sequences.len()).unwrap();
+                writeln!(f, "{seq}").unwrap();
+            }
+        }
+
+        let cache = GraphCache::<VoidLabel, VoidLabel, usize>::from_file(
+            &path,
+            Some(format!("ggcat_fst_test_{}", unique_run_tag())),
+            Some(1),
+            Some(|_| true),
+        )
+        .expect("ggcat parse with fst should succeed");
+        let graph =
+            crate::graph::DiGraph::<VoidLabel, VoidLabel, usize>::init_from_cache(cache, Some(4))
+                .expect("graph init should succeed");
+
+        for (id, seq) in sequences.iter().enumerate() {
+            assert_eq!(
+                graph
+                    .node_id_from_metalabel(seq)
+                    .expect("metalabel missing"),
+                id as u64,
+                "metalabel {seq}"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Regression test for the `Ix`-generic cache pipeline: parsing the same GGCAT-format input
