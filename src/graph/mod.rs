@@ -1503,13 +1503,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
 {
     type Output = [Ix];
     #[inline]
+    /// Panics unless `index.start <= index.end <= width()`, like slice indexing.
     fn index(&self, index: std::ops::Range<usize>) -> &[Ix] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self.graph.as_ptr().add(index.start * self.edge_size) as *const Ix,
-                index.end - index.start,
-            )
-        }
+        &self[..][index]
     }
 }
 
@@ -1518,16 +1514,10 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
 {
     type Output = [Ix];
     #[inline]
+    /// Panics unless `index.start <= index.end <= width()`, like slice indexing.
     fn index(&self, index: std::ops::Range<u64>) -> &[Ix] {
-        let start = index.start as usize;
-        let end = index.end as usize;
-
-        unsafe {
-            std::slice::from_raw_parts(
-                self.graph.as_ptr().add(start * self.edge_size) as *const Ix,
-                end - start,
-            )
-        }
+        let to_usize = |i: u64| usize::try_from(i).unwrap_or(usize::MAX);
+        &self[..][to_usize(index.start)..to_usize(index.end)]
     }
 }
 
