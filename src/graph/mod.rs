@@ -498,6 +498,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
                 Arc::new(unsafe { memmap2::Mmap::map(&*graph_cache.nodelabel_file)? });
             let edge_labels =
                 Arc::new(unsafe { memmap2::Mmap::map(&*graph_cache.edgelabel_file)? });
+            Self::check_maps(&graph_cache, &graph, &index, &node_labels, &edge_labels)?;
             let edge_size = std::mem::size_of::<Ix>();
             let thread_count = thread_count.unwrap_or(1).max(1);
             let exports = 0u8;
@@ -535,6 +536,114 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
         }
 
         Err("error graph cache must be readonly to be memmapped".into())
+    }
+
+    /// The checks of an entry's files cheap enough to make on every open (O(1)): that each file
+    /// holds as many values as the entry's metadata says (CSR invariant 1), and that the offsets
+    /// start at 0 and end at `width()` (part of invariant 2). A file truncated, or of another
+    /// entry, fails them; [`validate`](Self::validate) checks the rest of invariant 2.
+    fn check_maps(
+        cache: &GraphCache<N, E, Ix>,
+        graph: &memmap2::Mmap,
+        index: &memmap2::Mmap,
+        node_labels: &memmap2::Mmap,
+        edge_labels: &memmap2::Mmap,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let offsets = cache.index_bytes;
+        let nodes = offsets.saturating_sub(1);
+        let edges = cache.graph_bytes;
+        let holds = |map: &memmap2::Mmap, what: &str, count: usize, size: usize| match count
+            .checked_mul(size)
+        {
+            Some(bytes) if map.len() >= bytes => Ok(()),
+            _ => Err(format!(
+                "error corrupt cache entry: its {what} file holds {} bytes, not {count} \
+                     values of {size} bytes",
+                map.len()
+            )),
+        };
+        holds(index, "offsets", offsets, size_of::<Ix>())?;
+        holds(graph, "neighbours", edges, size_of::<Ix>())?;
+        if N::is_labeled() {
+            holds(node_labels, "node labels", nodes, size_of::<N>())?;
+        }
+        if E::is_labeled() {
+            holds(edge_labels, "edge labels", edges, size_of::<E>())?;
+        }
+        if offsets > 0 {
+            let offsets_ptr = index.as_ptr() as *const Ix;
+            // SAFETY: the offsets map holds `offsets` values of `Ix` (checked above), and is
+            // page aligned, so aligned for `Ix`: `0` and `offsets - 1` are in it.
+            let (first, last) = unsafe {
+                (
+                    offsets_ptr.read().index(),
+                    offsets_ptr.add(offsets - 1).read().index(),
+                )
+            };
+            if first != 0 || last != edges {
+                return Err(format!(
+                    "error corrupt cache entry: its offsets run from {first} to {last}, not from 0 \
+                     to its {edges} edges"
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the CSR invariants opening an entry doesn't (see [`GraphMemoryMap`]'s
+    /// "Invariants"): that its offsets never decrease, and that every node's neighbours are
+    /// nodes (`< size()`), sorted. O(|V| + |E|), on [`thread_num`](Self::thread_num) threads:
+    /// for a cache entry that may have been corrupted, or written by another program, before
+    /// running algorithms on it (they read it without bounds checks).
+    pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let nodes = self.size();
+        // SAFETY: the offsets map holds `size() + 1` aligned `Ix`s (checked on open, CSR
+        // invariant 1), immutable (4) and alive while `self` is borrowed (3).
+        let offsets = unsafe { std::slice::from_raw_parts(self.offsets_ptr(), nodes + 1) };
+        let neighbours = &self[..];
+        let threads = self.thread_num().min(nodes.max(1));
+        let chunk = nodes.div_ceil(threads).max(1);
+        std::thread::scope(|s| -> Result<(), Box<dyn std::error::Error>> {
+            let handles: Vec<_> = (0..nodes)
+                .step_by(chunk)
+                .map(|begin| {
+                    let end = (begin + chunk).min(nodes);
+                    s.spawn(move || -> Result<(), String> {
+                        for u in begin..end {
+                            let (start, stop) = (offsets[u].index(), offsets[u + 1].index());
+                            if start > stop {
+                                return Err(format!(
+                                    "error corrupt graph: node {u}'s offsets decrease ({start} > {stop})"
+                                ));
+                            }
+                            let row = &neighbours[start..stop];
+                            let mut previous = None;
+                            for v in row.iter().map(|v| v.index()) {
+                                if v >= nodes {
+                                    return Err(format!(
+                                        "error corrupt graph: node {u} has neighbour {v}, past |V| = {nodes}"
+                                    ));
+                                }
+                                if previous.is_some_and(|p| p > v) {
+                                    return Err(format!(
+                                        "error corrupt graph: node {u}'s neighbours aren't sorted"
+                                    ));
+                                }
+                                previous = Some(v);
+                            }
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle
+                    .join()
+                    .map_err(|_| "error a validation thread panicked")??;
+            }
+            Ok(())
+        })
     }
 
     /// Creates a [`GraphMemoryMap`] instance from a given file.
@@ -4662,6 +4771,73 @@ mod test {
                 );
             }
         }
+    }
+
+    /// A copy of `bytes`, `edit`ed, in a read-only anonymous map: a corrupted copy of one of a
+    /// graph's maps, for `validate` to find, without touching the cache's files.
+    fn corrupted_map(bytes: &[u8], edit: impl FnOnce(&mut [usize])) -> Arc<memmap2::Mmap> {
+        let mut map = memmap2::MmapMut::map_anon(bytes.len()).unwrap();
+        map.copy_from_slice(bytes);
+        edit(bytemuck::cast_slice_mut(&mut map[..]));
+        Arc::new(map.make_read_only().unwrap())
+    }
+
+    /// Opening checks that the files hold what the metadata says, and that the offsets span the
+    /// edges: a file too short, or of another entry, fails the checks.
+    #[test]
+    fn check_maps_rejects_files_that_dont_match_the_metadata() {
+        let graph = build_degree_test_graph();
+        let check = |cache: &GraphCache<VoidLabel, VoidLabel, usize>| {
+            GraphMemoryMap::<VoidLabel, VoidLabel, usize, crate::graph::Directed>::check_maps(
+                cache,
+                &graph.graph,
+                &graph.index,
+                &graph.node_labels,
+                &graph.edge_labels,
+            )
+        };
+        assert!(check(&graph.graph_cache).is_ok());
+
+        // more edges than the neighbours file holds
+        let mut cache = graph.graph_cache.clone();
+        cache.graph_bytes = graph.width() + 1_000;
+        assert!(check(&cache).is_err());
+
+        // fewer edges than the offsets' last value: the file holds them, but the offsets disagree
+        let mut cache = graph.graph_cache.clone();
+        cache.graph_bytes = graph.width() - 1;
+        assert!(check(&cache).is_err());
+
+        // more nodes than the offsets file holds
+        let mut cache = graph.graph_cache.clone();
+        cache.index_bytes = graph.size() + 1_000;
+        assert!(check(&cache).is_err());
+    }
+
+    /// `validate` accepts the graphs the crate builds, and finds what opening doesn't check:
+    /// neighbours past `|V|`, unsorted neighbours and decreasing offsets.
+    #[test]
+    fn validate_finds_corrupted_neighbours_and_offsets() {
+        let graph = build_degree_test_graph();
+        graph.validate().expect("a graph the crate built is valid");
+
+        // node 0 -> {1, 2, 3}, 1 -> {2}, 3 -> {0}, 5 -> {0, 1}; offsets [0, 3, 4, 4, 5, 5, 7]
+        let corrupt_neighbours = |edit: fn(&mut [usize])| {
+            let mut g = (*graph).clone();
+            g.graph = corrupted_map(&graph.graph, edit);
+            g.validate()
+        };
+        let past_v = corrupt_neighbours(|n| n[4] = 99).unwrap_err().to_string();
+        assert!(past_v.contains("neighbour 99"), "{past_v}");
+        let unsorted = corrupt_neighbours(|n| n.swap(0, 1))
+            .unwrap_err()
+            .to_string();
+        assert!(unsorted.contains("sorted"), "{unsorted}");
+
+        let mut g = (*graph).clone();
+        g.index = corrupted_map(&graph.index, |o| o[2] = 2);
+        let decreasing = g.validate().unwrap_err().to_string();
+        assert!(decreasing.contains("decrease"), "{decreasing}");
     }
 
     /// The neighbour iterators read without bounds checks, so creating one checks the node.

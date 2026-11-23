@@ -62,6 +62,10 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
 * Creating a neighbour iterator (`iter_neighbors`, `walk_neighbors`, `paralelizable_iter_neighbors`,
   `par_iter_neighbors` and their `_with_offset` variants) panics unless the node exists, rather
   than reading past the offsets map. One comparison per iterator.
+* Opening a cache entry checks that its files hold as many values as its metadata says, and that
+  its offsets run from 0 to its edge count (O(1)), rather than reading past a truncated file.
+  `GraphMemoryMap::validate` checks the rest (O(|V| + |E|), opt-in): that offsets never decrease
+  and every node's neighbours are nodes, sorted.
 * A push onto a full `SharedQueueMut` (crate internal) leaves it full: one that failed for
   lack of room no longer hands its slots back, which, with pushes failing concurrently, could
   hand one slot to two pushes.
