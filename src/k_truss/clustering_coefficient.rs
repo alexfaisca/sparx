@@ -573,6 +573,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType>
             t.as_mut_ptr()
         };
         assert_eq!(ptr as usize % std::mem::align_of::<AtomicU64>(), 0);
+        // SAFETY: `local`'s first `node_count` `f64`s (zeroed above; `local` outlives `twice`);
+        // `AtomicU64` has `f64`'s size, alignment asserted; accessed only through the atomics.
         let twice = unsafe { std::slice::from_raw_parts(ptr as *const AtomicU64, node_count) };
         let counts = triangles.all_triangles();
         // nodes claimed a block at a time; sums by block, so that the average is the same

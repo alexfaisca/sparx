@@ -17,11 +17,16 @@ impl<
             self.size()
         );
 
+        // SAFETY: `u < size()` (asserted above), so offset `u` is within the offsets map's
+        // `size() + 1` `Ix`s (CSR invariants 1, 3).
         let mut floor = unsafe { (self.index.as_ptr() as *const Ix).add(u).read().index() };
+        // SAFETY: `u + 1 <= size()`: the offsets map's last value at most (CSR invariants 1, 3).
         let mut ceil = unsafe { (self.index.as_ptr() as *const Ix).add(u + 1).read().index() };
         // binary search for `v` in `u`'s (sorted) row, the half-open `floor..ceil`
         while floor < ceil {
             let m = floor + (ceil - floor) / 2;
+            // SAFETY: `offsets[u] <= floor <= m < ceil <= offsets[u + 1] <= width()` (CSR
+            // invariant 2), so `m` is within `u`'s row of the neighbours map (CSR invariant 1).
             let dest = unsafe { (self.graph.as_ptr() as *const Ix).add(m).read().index() };
             match dest.cmp(&v) {
                 std::cmp::Ordering::Equal => return Some(m),

@@ -72,6 +72,8 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
 * A push onto a full `SharedQueueMut` (crate internal) leaves it full: one that failed for
   lack of room no longer hands its slots back, which, with pushes failing concurrently, could
   hand one slot to two pushes.
+* CI checks that every `unsafe` block and impl has a `// SAFETY:` comment, and every `unsafe fn`
+  a `# Safety` section (`clippy::undocumented_unsafe_blocks`, `clippy::missing_safety_doc`).
 
 ### Fixed
 

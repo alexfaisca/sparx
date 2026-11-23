@@ -272,7 +272,10 @@ struct Rows<W> {
     b: usize,
 }
 
+// SAFETY: `Rows` is a raw view of a `Block`'s `W`s, shared by `chunks`' threads only to hand
+// each one disjoint rows (see `rows`' contract), so it's as thread safe as `W` is.
 unsafe impl<W: Send> Send for Rows<W> {}
+// SAFETY: as above: shared references to it only ever yield disjoint rows to different threads.
 unsafe impl<W: Sync> Sync for Rows<W> {}
 
 impl<W: Weight> Rows<W> {
@@ -291,6 +294,8 @@ impl<W: Weight> Rows<W> {
     /// No other reference to these rows may be alive while the slice is, nor may it outlive
     /// the block.
     unsafe fn rows<'r>(self, begin: usize, end: usize) -> &'r mut [W] {
+        // SAFETY: `ptr` is the block's `n × b` mapped memory (alive per the caller's contract);
+        // callers pass `begin <= end <= n` (a `chunks` range), so the rows are in bounds.
         unsafe {
             std::slice::from_raw_parts_mut(self.ptr.add(begin * self.b), (end - begin) * self.b)
         }
@@ -552,7 +557,10 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType> Operator<'a, N, E, Ix> 
         );
         chunks(n, self.threads, &|begin, end| {
             // rows `begin..end` are this chunk's alone
+            // SAFETY: `chunks` hands out disjoint `begin..end <= n` ranges and `next` (`size()`
+            // rows) outlives it; `next`, `acc` and `cur` are distinct blocks (callers' own).
             let y = unsafe { y.rows(begin, end) };
+            // SAFETY: as for `y`: this chunk's rows of `acc`, a block distinct from `next`.
             let mut acc = acc.map(|(r, coeff)| (unsafe { r.rows(begin, end) }, coeff));
             let mut row = vec![0f64; b - from];
             for u in begin..end {
@@ -693,6 +701,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType> Operator<'a, N, E, Ix> 
         let m = b - from;
         let rows = Rows::of(x);
         chunks(self.g.size(), self.threads, &|begin, end| {
+            // SAFETY: `chunks`' ranges are disjoint and within the block's `size()` rows, and
+            // `x` outlives it: each thread borrows only its own rows.
             let x = unsafe { rows.rows(begin, end) };
             let mut out = vec![0f64; m];
             for row in x.chunks_exact_mut(b) {
@@ -720,6 +730,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType> Operator<'a, N, E, Ix> 
         let m = b - from;
         let rows = Rows::of(x);
         chunks(self.g.size(), self.threads, &|begin, end| {
+            // SAFETY: `chunks`' ranges are disjoint and within the block's `size()` rows, and
+            // `x` outlives it: each thread borrows only its own rows.
             let x = unsafe { rows.rows(begin, end) };
             for row in x.chunks_exact_mut(b) {
                 let (locked, active) = row.split_at_mut(from);
@@ -739,6 +751,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType> Operator<'a, N, E, Ix> 
         let b = from.b;
         let (src, dst) = (from.mem.as_slice(), Rows::of(into));
         chunks(self.g.size(), self.threads, &|begin, end| {
+            // SAFETY: disjoint `chunks` rows within `into`'s `size()`, which outlives it; `from`
+            // (only read) is a different block.
             let dst = unsafe { dst.rows(begin, end) };
             for (i, row) in dst.chunks_exact_mut(b).enumerate() {
                 let u = begin + i;
@@ -853,6 +867,7 @@ fn orthonormalize<N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>(
         let rows = Rows::of(x);
         let salt = mix(seed ^ mix(round as u64 + 77));
         chunks(n, op.threads, &|begin, end| {
+            // SAFETY: disjoint `chunks` rows within `x`'s `n` rows; `x` outlives the scope.
             let xs = unsafe { rows.rows(begin, end) };
             for (i, row) in xs.chunks_exact_mut(b).enumerate() {
                 for &j in &lost {
@@ -900,6 +915,7 @@ fn subspace_iteration<N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
     {
         let rows = Rows::of(&v);
         chunks(n, op.threads, &|begin, end| {
+            // SAFETY: disjoint `chunks` rows within `v`'s `n` rows; `v` outlives the scope.
             let xs = unsafe { rows.rows(begin, end) };
             for (i, row) in xs.chunks_exact_mut(b).enumerate() {
                 for (j, x) in row.iter_mut().enumerate() {
@@ -1510,6 +1526,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
                 {
                     let (from, to) = (sub.vectors.mem.as_slice(), Rows::of(&features));
                     chunks(n, threads, &|begin, end| {
+                        // SAFETY: disjoint `chunks` rows within `features`' `n` rows, which
+                        // outlives the scope; `sub.vectors` (only read) is a different block.
                         let to = unsafe { to.rows(begin, end) };
                         for (i, row) in to.chunks_exact_mut(k).enumerate() {
                             let u = begin + i;

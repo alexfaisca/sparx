@@ -1298,8 +1298,10 @@ impl Supergraph {
         let out_room = scratch.zeroed::<usize>(count)?;
         let in_room = scratch.zeroed::<usize>(count)?;
         {
-            // SAFETY: `AtomicUsize` has `usize`'s layout
+            // `AtomicUsize` has `usize`'s layout
             let atomic = |m: &ScratchMem<usize>| -> &[AtomicUsize] {
+                // SAFETY: `m`'s `count` zeroed `usize`s, borrowed (alive) for the slice's life;
+                // `AtomicUsize` has `usize`'s size and alignment; only accessed atomically.
                 unsafe { std::slice::from_raw_parts(m.as_ptr() as *const AtomicUsize, count) }
             };
             let (sz, o, i) = (atomic(&sizes), atomic(&out_room), atomic(&in_room));

@@ -78,6 +78,9 @@ pub unsafe trait WeightAtomic:
 
 macro_rules! impl_weight {
     ($plain:ty, $atomic:ty) => {
+        // SAFETY: instantiated for `f64`/`AtomicF64` and `f32`/`AtomicF32` only, which
+        // `portable_atomic` documents as having the same in-memory representation (size and
+        // alignment) as their float
         unsafe impl Weight for $plain {
             type Atomic = $atomic;
             #[inline(always)]
@@ -118,6 +121,8 @@ macro_rules! impl_weight {
             }
         }
 
+        // SAFETY: the same pairs as `Weight` above, mirrored: the atomic has its float's
+        // representation (`portable_atomic`'s guarantee)
         unsafe impl WeightAtomic for $atomic {
             type Plain = $plain;
             #[inline(always)]

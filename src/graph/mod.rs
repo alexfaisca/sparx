@@ -81,6 +81,7 @@ pub unsafe trait IndexType:
     fn max() -> Self;
 }
 
+// SAFETY: `new` and `index` are the identity: every value round-trips exactly.
 unsafe impl IndexType for usize {
     type Atomic = portable_atomic::AtomicUsize;
     #[inline(always)]
@@ -97,6 +98,8 @@ unsafe impl IndexType for usize {
     }
 }
 
+// SAFETY: `index` widens losslessly, and `new` round-trips every value up to `u32::MAX` (the
+// builders pick an `Ix` wide enough for the graph's node and edge counts).
 unsafe impl IndexType for u32 {
     type Atomic = portable_atomic::AtomicU32;
     #[inline(always)]
@@ -113,6 +116,7 @@ unsafe impl IndexType for u32 {
     }
 }
 
+// SAFETY: as for `u32`, with values up to `u16::MAX`.
 unsafe impl IndexType for u16 {
     type Atomic = portable_atomic::AtomicU16;
     #[inline(always)]
@@ -129,6 +133,7 @@ unsafe impl IndexType for u16 {
     }
 }
 
+// SAFETY: as for `u32`, with values up to `u8::MAX`.
 unsafe impl IndexType for u8 {
     type Atomic = portable_atomic::AtomicU8;
     #[inline(always)]
@@ -405,6 +410,33 @@ enum GraphFile {
 
 /// A memory-mapped graph: [`Graph`] (the default) for undirected graphs, [`DiGraph`] for
 /// directed ones (see [`direction`]).
+///
+/// # Invariants
+///
+/// The unsafe code reading the graph (raw pointers into its maps, for speed in hot loops: no
+/// bounds checks) relies on these, referred to as *CSR invariants* in its `SAFETY` comments:
+///
+/// 1. **Layout.** The offsets map holds `size() + 1` (`|V| + 1`) values of `Ix`, the neighbours
+///    map `width()` (`|E|`) values of `Ix`, each map aligned for `Ix` (maps are page aligned). With
+///    labelled nodes or edges ([`N::is_labeled`], [`E::is_labeled`]), the label maps hold one `N`
+///    per node, one `E` per edge, in the same orders.
+/// 2. **CSR.** Offsets start at 0, never decrease, and end at `width()`: node `u`'s neighbours
+///    are `offsets[u]..offsets[u + 1]`, every index in `0..width()`. Every neighbour is a node:
+///    below `size()`. Each node's neighbours are sorted.
+/// 3. **Lifetime.** The maps are reference counted ([`Arc`]) by every instance, so they outlive
+///    any pointer or slice borrowed from one. The iterators holding raw pointers into them borrow
+///    the instance they come from (their `'a`), so the borrow checker keeps it, and its maps,
+///    alive while one exists.
+/// 4. **Immutability.** Cache entries are read-only once built: a rebuilt entry, or a result
+///    computed again, is written to a new file (see `shared_slice::create_new_file`) rather
+///    than into one that's mapped.
+///
+/// The crate's builders (the parsers and the derived graphs' builders) guarantee 1 and 2 when
+/// writing an entry. Opening one checks the cheap part again (O(1): the files' sizes, and the
+/// offsets' first and last values); [`validate`](Self::validate) checks the rest, on demand
+/// (O(|V| + |E|)). Like any memory map
+/// (`memmap2::Mmap::map`'s contract), opening an entry assumes nothing else modifies its files
+/// meanwhile: a cache file corrupted, or written by another program, breaks these invariants.
 #[derive(Clone)]
 pub struct GraphMemoryMap<
     N: crate::graph::N = VoidLabel,
@@ -486,16 +518,24 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
         thread_count: Option<u8>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         if graph_cache.readonly {
+            // SAFETY: `Mmap::map` requires that nothing modifies the file while it's mapped:
+            // `readonly` means this entry is finished, and entries are never written once built
+            // (CSR invariant 4); another program writing the cache is out of scope (see there).
             let graph = Arc::new(unsafe { memmap2::Mmap::map(&*graph_cache.neighbors_file)? });
+            // SAFETY: as above, the offsets file of a finished, read-only entry.
             let index = Arc::new(unsafe { memmap2::Mmap::map(&*graph_cache.offsets_file)? });
+            // SAFETY: as above, the fst file of a finished, read-only entry (an fst rebuild
+            // writes a new file, CSR invariant 4).
             let metalabels = Arc::new(fst::Map::new(unsafe {
                 memmap2::MmapOptions::new().map(&File::open(&graph_cache.metalabel_filename)?)?
             })?);
             // always mmapped, regardless of `N`/`E::is_labeled()`: the backing files are
             // guaranteed non-empty (at least 1 byte) even for zero-sized label types, see
             // `AbstractedProceduralMemoryMut::from_file`'s `.max(1)` sizing.
+            // SAFETY: as above, the node labels file of a finished, read-only entry.
             let node_labels =
                 Arc::new(unsafe { memmap2::Mmap::map(&*graph_cache.nodelabel_file)? });
+            // SAFETY: as above, the edge labels file of a finished, read-only entry.
             let edge_labels =
                 Arc::new(unsafe { memmap2::Mmap::map(&*graph_cache.edgelabel_file)? });
             Self::check_maps(&graph_cache, &graph, &index, &node_labels, &edge_labels)?;
@@ -849,6 +889,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
     #[inline(always)]
     pub fn node_degree(&self, node_id: usize) -> usize {
         assert!(node_id < self.size());
+        // SAFETY: `node_id < size()` (asserted), so `offsets[node_id]` and `offsets[node_id + 1]`
+        // are within the offsets map's `size() + 1` values (CSR invariants 1, 3); unaligned reads.
         unsafe {
             let ptr = (self.index.as_ptr() as *const Ix).add(node_id);
             let begin = ptr.read_unaligned().index();
@@ -873,6 +915,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
     #[inline(always)]
     pub fn index_node(&self, node_id: usize) -> std::ops::Range<usize> {
         assert!(node_id < self.size());
+        // SAFETY: `node_id < size()` (asserted), so `offsets[node_id]` and `offsets[node_id + 1]`
+        // are within the offsets map's `size() + 1` values (CSR invariants 1, 3); unaligned reads.
         unsafe {
             let ptr = (self.index.as_ptr() as *const Ix).add(node_id);
             ptr.read_unaligned().index()..ptr.add(1).read_unaligned().index()
@@ -1523,14 +1567,19 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     fn new(edge_mmap: *const Ix, id_mmap: *const Ix, node_id: usize) -> Self {
         let _orig_edge_ptr = edge_mmap;
         let _orig_id_ptr = id_mmap;
+        // SAFETY: callers pass `node_id < size()` (`GraphMemoryMap::neighbours` checks it), so
+        // `offsets[node_id]` is within the offsets map (CSR invariant 1).
         let id_ptr = unsafe { id_mmap.add(node_id) };
+        // SAFETY: `id_ptr` is `offsets[node_id]`, in bounds (above); unaligned read.
         let offset = unsafe { id_ptr.read_unaligned().index() };
 
         NeighbourIter {
+            // SAFETY: `offset <= width()` (CSR invariant 2): at most one past the neighbours map.
             edge_ptr: unsafe { edge_mmap.add(offset) },
             _orig_edge_ptr,
             _orig_id_ptr,
             id: node_id,
+            // SAFETY: `offsets[node_id + 1]`, in bounds as `node_id + 1 <= size()` (CSR inv. 1).
             count: unsafe { id_ptr.add(1).read_unaligned().index() - offset },
             offset,
             _phantom1: std::marker::PhantomData,
@@ -1541,6 +1590,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 
     #[inline(always)]
     fn _into_neighbour(&self) -> Self {
+        // SAFETY: assumes `count > 0` (unchecked; this fn is unused): `edge_ptr` then points at
+        // a neighbour in the map, a node `< size()` (CSR invariant 2), as `new` requires.
         NeighbourIter::new(self._orig_edge_ptr, self._orig_id_ptr, unsafe {
             self.edge_ptr.read_unaligned().index()
         })
@@ -1552,6 +1603,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         }
         self.count = self.count.saturating_sub(1);
         let next: (usize, usize);
+        // SAFETY: `count` was > 0 and is now the last remaining index: `edge_ptr + count` lies
+        // within this node's row, `offsets[id]..offsets[id + 1]` (CSR invariant 2).
         unsafe {
             next = (
                 self.id,
@@ -1571,6 +1624,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         }
         self.count = self.count.saturating_sub(1);
         let next: (usize, usize);
+        // SAFETY: `count` was > 0, so `edge_ptr` lies within this node's row (CSR invariant 2),
+        // and `edge_ptr + 1` at most one past its end.
         self.edge_ptr = unsafe {
             next = (self.offset, self.edge_ptr.read_unaligned().index());
             self.edge_ptr.add(1)
@@ -1590,6 +1645,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
         }
         self.count = self.count.saturating_sub(1);
         let next: usize;
+        // SAFETY: `count` was > 0 and is now the last remaining index: `edge_ptr + count` lies
+        // within this node's row, `offsets[id]..offsets[id + 1]` (CSR invariant 2).
         unsafe {
             next = self.edge_ptr.add(self.count).read_unaligned().index();
         };
@@ -1610,6 +1667,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         self.count = self.count.saturating_sub(1);
         self.offset += 1;
         let next: usize;
+        // SAFETY: `count` was > 0, so `edge_ptr` lies within this node's row (CSR invariant 2),
+        // and `edge_ptr + 1` at most one past its end.
         self.edge_ptr = unsafe {
             next = self.edge_ptr.read_unaligned().index();
             self.edge_ptr.add(1)
@@ -1635,6 +1694,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
     type Output = [Ix];
     #[inline]
     fn index(&self, _index: std::ops::RangeFull) -> &[Ix] {
+        // SAFETY: the neighbours map holds `width()` aligned `Ix`s (CSR invariant 1), immutable
+        // (4), and alive while `self` is borrowed (3).
         unsafe { std::slice::from_raw_parts(self.graph.as_ptr() as *const Ix, self.width()) }
     }
 }
@@ -2166,7 +2227,10 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         orig_node: usize,
         target_node: usize,
     ) -> Self {
+        // SAFETY: assumes `orig_node < size()` (unchecked; only tests construct this), so
+        // `offsets[orig_node]` is within the offsets map (CSR invariant 1).
         let begin_bound = unsafe { off_mmap.add(orig_node).read().index() };
+        // SAFETY: `offsets[orig_node + 1]`, in bounds as `orig_node + 1 <= size()` (as above).
         let end_bound = unsafe { off_mmap.add(orig_node + 1).read().index() };
 
         // neighbour lists are kept sorted (see `impl_sort::sort_edges`), so every occurrence of
@@ -2177,6 +2241,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         let mut count = 0usize;
         let mut found = false;
         for i in begin_bound..end_bound {
+            // SAFETY: `i` is in `orig_node`'s row, within `0..width()` (CSR invariant 2).
             let is_target = unsafe { neigh_mmap.add(i).read().index() } == target_node;
             if is_target {
                 if !found {
@@ -2259,6 +2324,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     NodesWithDegree<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2284,6 +2351,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
             }
             self.count = self.count.saturating_sub(1);
             let candidate = self.offset + self.count;
+            // SAFETY: `candidate < node_count = size()` (the iterator's range), so
+            // `offsets[candidate]`/`offsets[candidate + 1]` are within the offsets map (CSR inv. 1).
             let deg = unsafe {
                 self.off_ptr.add(candidate + 1).read().index()
                     - self.off_ptr.add(candidate).read().index()
@@ -2310,6 +2379,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
             self.count = self.count.saturating_sub(1);
             let candidate = self.offset;
             self.offset += 1;
+            // SAFETY: `candidate < node_count = size()` (the iterator's range), so
+            // `offsets[candidate]`/`offsets[candidate + 1]` are within the offsets map (CSR inv. 1).
             let deg = unsafe {
                 self.off_ptr.add(candidate + 1).read().index()
                     - self.off_ptr.add(candidate).read().index()
@@ -2347,6 +2418,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     NodesWithDegreeLT<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2372,6 +2445,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
             }
             self.count = self.count.saturating_sub(1);
             let candidate = self.offset + self.count;
+            // SAFETY: `candidate < node_count = size()` (the iterator's range), so
+            // `offsets[candidate]`/`offsets[candidate + 1]` are within the offsets map (CSR inv. 1).
             let deg = unsafe {
                 self.off_ptr.add(candidate + 1).read().index()
                     - self.off_ptr.add(candidate).read().index()
@@ -2398,6 +2473,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
             self.count = self.count.saturating_sub(1);
             let candidate = self.offset;
             self.offset += 1;
+            // SAFETY: `candidate < node_count = size()` (the iterator's range), so
+            // `offsets[candidate]`/`offsets[candidate + 1]` are within the offsets map (CSR inv. 1).
             let deg = unsafe {
                 self.off_ptr.add(candidate + 1).read().index()
                     - self.off_ptr.add(candidate).read().index()
@@ -2435,6 +2512,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     NodesWithDegreeGE<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2460,6 +2539,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
             }
             self.count = self.count.saturating_sub(1);
             let candidate = self.offset + self.count;
+            // SAFETY: `candidate < node_count = size()` (the iterator's range), so
+            // `offsets[candidate]`/`offsets[candidate + 1]` are within the offsets map (CSR inv. 1).
             let deg = unsafe {
                 self.off_ptr.add(candidate + 1).read().index()
                     - self.off_ptr.add(candidate).read().index()
@@ -2486,6 +2567,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
             self.count = self.count.saturating_sub(1);
             let candidate = self.offset;
             self.offset += 1;
+            // SAFETY: `candidate < node_count = size()` (the iterator's range), so
+            // `offsets[candidate]`/`offsets[candidate + 1]` are within the offsets map (CSR inv. 1).
             let deg = unsafe {
                 self.off_ptr.add(candidate + 1).read().index()
                     - self.off_ptr.add(candidate).read().index()
@@ -2525,6 +2608,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2551,6 +2636,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
             if curr >= self.stop_offset {
                 return None;
             }
+            // SAFETY: `curr < stop_offset = size()` (checked above), so `offsets[curr]` and
+            // `offsets[curr + 1]` are within the offsets map (CSR invariant 1).
             if unsafe {
                 self.off_ptr.add(curr + 1).read().index() - self.off_ptr.add(curr).read().index()
             } >= self.target_deg
@@ -2585,12 +2672,16 @@ pub struct ParNodesWithDegreeLT<
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: the raw pointer only reads the graph's immutable maps (CSR invariant 4), so sharing
+// it across threads races with nothing; the iterator borrows the graph (its `'a`), so the maps
+// outlive it (invariant 3).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
     for ParNodesWithDegreeLT<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: as for `Send`: shared access only reads immutable maps (CSR invariant 4).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
     for ParNodesWithDegreeLT<'_, N, E, Ix>
 {
@@ -2603,6 +2694,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2658,6 +2751,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
         F: Folder<Self::Item>,
     {
         for i in self.offset..self.stop_offset {
+            // SAFETY: `i < stop_offset <= size()` (splits only narrow `0..size()`), so `offsets[i]`
+            // and `offsets[i + 1]` are within the offsets map (CSR invariant 1).
             let deg = unsafe {
                 self.off_ptr.add(i + 1).read().index() - self.off_ptr.add(i).read().index()
             };
@@ -2710,6 +2805,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2736,6 +2833,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
             if curr >= self.stop_offset {
                 return None;
             }
+            // SAFETY: `curr < stop_offset = size()` (checked above), so `offsets[curr]` and
+            // `offsets[curr + 1]` are within the offsets map (CSR invariant 1).
             if unsafe {
                 self.off_ptr.add(curr + 1).read().index() - self.off_ptr.add(curr).read().index()
             } < self.target_deg
@@ -2770,12 +2869,16 @@ pub struct ParNodesWithDegreeGE<
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: the raw pointer only reads the graph's immutable maps (CSR invariant 4), so sharing
+// it across threads races with nothing; the iterator borrows the graph (its `'a`), so the maps
+// outlive it (invariant 3).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
     for ParNodesWithDegreeGE<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: as for `Send`: shared access only reads immutable maps (CSR invariant 4).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
     for ParNodesWithDegreeGE<'_, N, E, Ix>
 {
@@ -2788,6 +2891,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2843,6 +2948,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
         F: Folder<Self::Item>,
     {
         for i in self.offset..self.stop_offset {
+            // SAFETY: `i < stop_offset <= size()` (splits only narrow `0..size()`), so `offsets[i]`
+            // and `offsets[i + 1]` are within the offsets map (CSR invariant 1).
             let deg = unsafe {
                 self.off_ptr.add(i + 1).read().index() - self.off_ptr.add(i).read().index()
             };
@@ -2895,6 +3002,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -2921,6 +3030,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
             if curr >= self.stop_offset {
                 return None;
             }
+            // SAFETY: `curr < stop_offset = size()` (checked above), so `offsets[curr]` and
+            // `offsets[curr + 1]` are within the offsets map (CSR invariant 1).
             if unsafe {
                 self.off_ptr.add(curr + 1).read().index() - self.off_ptr.add(curr).read().index()
             } != self.target_deg
@@ -2955,12 +3066,16 @@ pub struct ParNodesWithDegree<
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: the raw pointer only reads the graph's immutable maps (CSR invariant 4), so sharing
+// it across threads races with nothing; the iterator borrows the graph (its `'a`), so the maps
+// outlive it (invariant 3).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
     for ParNodesWithDegree<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: as for `Send`: shared access only reads immutable maps (CSR invariant 4).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
     for ParNodesWithDegree<'_, N, E, Ix>
 {
@@ -2973,6 +3088,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
+        // SAFETY: `offsets[0]` exists, the offsets map holding `size() + 1 >= 1` values (CSR
+        // invariant 1); it's 0 (2). Callers pass `offsets_ptr()` and `size()`.
         let offset = unsafe { off_mmap.read().index() };
 
         Self {
@@ -3028,6 +3145,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
         F: Folder<Self::Item>,
     {
         for i in self.offset..self.stop_offset {
+            // SAFETY: `i < stop_offset <= size()` (splits only narrow `0..size()`), so `offsets[i]`
+            // and `offsets[i + 1]` are within the offsets map (CSR invariant 1).
             let deg = unsafe {
                 self.off_ptr.add(i + 1).read().index() - self.off_ptr.add(i).read().index()
             };
@@ -3073,11 +3192,19 @@ pub struct Neighbors<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::grap
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighbors<'_, N, E, Ix> {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
+        // SAFETY: `node_id < size()`: the graph's constructors (`iter_neighbors`, ...) assert it, and
+        // `into_neighbour` passes a neighbour (CSR invariant 2), so `offsets[node_id]` is in the
+        // offsets map (CSR invariant 1)
         let off_ptr = unsafe { off_mmap.add(node_id) };
+        // SAFETY: `off_ptr` is `offsets[node_id]`, in the map (above), read unaligned regardless
         let offset = unsafe { off_ptr.read_unaligned().index() };
 
         Self {
+            // SAFETY: `offset = offsets[node_id] <= width()` (CSR invariant 2): at most one past the
+            // neighbours map's end
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
+            // SAFETY: `offsets[node_id + 1]` exists, `node_id < size()` (above) and the map holding
+            // `size() + 1` offsets (CSR invariant 1); it's `>= offset` (CSR invariant 2)
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
             _phantom1: std::marker::PhantomData,
@@ -3088,6 +3215,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighb
     #[cfg(feature = "rayon")]
     fn new_by_offset(neigh_mmap: *const Ix, offset: usize, stop_offset: usize) -> Self {
         Self {
+            // SAFETY: callers pass a range `offset..stop_offset` of the neighbours map (a node's
+            // row, or a split of one), so `offset <= width()`: at most one past its end
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
             count: stop_offset - offset,
             offset,
@@ -3111,6 +3240,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
             return None;
         }
         self.count = self.count.saturating_sub(1);
+        // SAFETY: `count` (just decremented) is below the row's length the iterator started with, so
+        // `neigh_ptr + count` is within the node's row of the neighbours map (CSR invariant 2)
         unsafe { Some(self.neigh_ptr.add(self.count).read_unaligned().index()) }
     }
 }
@@ -3127,6 +3258,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         }
         self.count = self.count.saturating_sub(1);
         let next: usize;
+        // SAFETY: `count` was nonzero, so `neigh_ptr` is still within the node's row (CSR invariant
+        // 2); advancing it moves at most one past the row's end
         self.neigh_ptr = unsafe {
             next = self.neigh_ptr.read().index();
             self.neigh_ptr.add(1)
@@ -3162,7 +3295,10 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     ParalelizableNeighbors<'_, N, E, Ix>
 {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
+        // SAFETY: `node_id < size()` (`paralelizable_iter_neighbors` asserts it), so `offsets[node_id]` is in the offsets map (CSR invariant 1)
         let offset = unsafe { off_mmap.add(node_id).read().index() };
+        // SAFETY: `offsets[node_id + 1]` exists, `node_id < size()` (above) and the map holding
+        // `size() + 1` offsets (CSR invariant 1)
         let stop_offset = unsafe { off_mmap.add(node_id + 1).read().index() };
 
         Self {
@@ -3187,6 +3323,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         if curr >= self.stop_offset {
             return None;
         }
+        // SAFETY: `curr < stop_offset = offsets[node_id + 1] <= width()` (checked above), so it's in the
+        // neighbours map (CSR invariants 1, 2); the atomic increment hands each offset to one caller
         unsafe { Some(self.neigh_ptr.add(curr).read().index()) }
     }
 
@@ -3209,12 +3347,16 @@ pub struct ParNeighbors<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::g
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: the raw pointer only reads the graph's immutable maps (CSR invariant 4), so sharing
+// it across threads races with nothing; the iterator borrows the graph (its `'a`), so the maps
+// outlive it (invariant 3).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
     for ParNeighbors<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
+// SAFETY: as for `Send`: shared access only reads immutable maps (CSR invariant 4).
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
     for ParNeighbors<'_, N, E, Ix>
 {
@@ -3235,7 +3377,11 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     ParNeighbors<'_, N, E, Ix>
 {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
+        // SAFETY: `node_id < size()` (`par_iter_neighbors` asserts it):
+        // `offsets[node_id]` is then in the offsets map (CSR invariant 1)
         let offset = unsafe { off_mmap.add(node_id).read().index() };
+        // SAFETY: `node_id + 1 <= size()` (as above): the offsets map holds `size() + 1`
+        // values (CSR invariant 1)
         let stop_offset = unsafe { off_mmap.add(node_id + 1).read().index() };
 
         Self {
@@ -3345,11 +3491,19 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     NeighborsWithOffset<'_, N, E, Ix>
 {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
+        // SAFETY: `node_id < size()`: the graph's constructors (`iter_neighbors`, ...) assert it, and
+        // `into_neighbour` passes a neighbour (CSR invariant 2), so `offsets[node_id]` is in the
+        // offsets map (CSR invariant 1)
         let off_ptr = unsafe { off_mmap.add(node_id) };
+        // SAFETY: `off_ptr` is `offsets[node_id]`, in the map (above), read unaligned regardless
         let offset = unsafe { off_ptr.read_unaligned().index() };
 
         Self {
+            // SAFETY: `offset = offsets[node_id] <= width()` (CSR invariant 2): at most one past the
+            // neighbours map's end
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
+            // SAFETY: `offsets[node_id + 1]` exists, `node_id < size()` (above) and the map holding
+            // `size() + 1` offsets (CSR invariant 1); it's `>= offset` (CSR invariant 2)
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
             _phantom1: std::marker::PhantomData,
@@ -3372,6 +3526,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
             return None;
         }
         self.count = self.count.saturating_sub(1);
+        // SAFETY: `count` (just decremented) is below the row's length the iterator started with, so
+        // `neigh_ptr + count` is within the node's row of the neighbours map (CSR invariant 2)
         unsafe {
             Some((
                 self.offset + self.count,
@@ -3393,6 +3549,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         }
         self.count = self.count.saturating_sub(1);
         let next: (usize, usize);
+        // SAFETY: `count` was nonzero, so `neigh_ptr` is still within the node's row (CSR invariant
+        // 2); advancing it moves at most one past the row's end
         self.neigh_ptr = unsafe {
             next = (self.offset, self.neigh_ptr.read_unaligned().index());
             self.neigh_ptr.add(1)
@@ -3431,13 +3589,21 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let orig_neigh_ptr = neigh_mmap;
         let orig_off_ptr = off_mmap;
+        // SAFETY: `node_id < size()`: the graph's constructors (`iter_neighbors`, ...) assert it, and
+        // `into_neighbour` passes a neighbour (CSR invariant 2), so `offsets[node_id]` is in the
+        // offsets map (CSR invariant 1)
         let off_ptr = unsafe { off_mmap.add(node_id) };
+        // SAFETY: `off_ptr` is `offsets[node_id]`, in the map (above), read unaligned regardless
         let offset = unsafe { off_ptr.read_unaligned().index() };
 
         Self {
+            // SAFETY: `offset = offsets[node_id] <= width()` (CSR invariant 2): at most one past the
+            // neighbours map's end
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
             orig_neigh_ptr,
             orig_off_ptr,
+            // SAFETY: `offsets[node_id + 1]` exists, `node_id < size()` (above) and the map holding
+            // `size() + 1` offsets (CSR invariant 1); it's `>= offset` (CSR invariant 2)
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
             _phantom1: std::marker::PhantomData,
@@ -3475,6 +3641,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
         }
         self.count = self.count.saturating_sub(1);
         let next: usize;
+        // SAFETY: `count` (just decremented) is below the row's length the iterator started with, so
+        // `neigh_ptr + count` is within the node's row of the neighbours map (CSR invariant 2)
         unsafe {
             next = self.neigh_ptr.add(self.count).read_unaligned().index();
         };
@@ -3495,6 +3663,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         self.count = self.count.saturating_sub(1);
         self.offset += 1;
         let next: usize;
+        // SAFETY: `count` was nonzero, so `neigh_ptr` is still within the node's row (CSR invariant
+        // 2); advancing it moves at most one past the row's end
         self.neigh_ptr = unsafe {
             next = self.neigh_ptr.read_unaligned().index();
             self.neigh_ptr.add(1)
@@ -3537,13 +3707,21 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let orig_neigh_ptr = neigh_mmap;
         let orig_off_ptr = off_mmap;
+        // SAFETY: `node_id < size()`: the graph's constructors (`iter_neighbors`, ...) assert it, and
+        // `into_neighbour` passes a neighbour (CSR invariant 2), so `offsets[node_id]` is in the
+        // offsets map (CSR invariant 1)
         let off_ptr = unsafe { off_mmap.add(node_id) };
+        // SAFETY: `off_ptr` is `offsets[node_id]`, in the map (above), read unaligned regardless
         let offset = unsafe { off_ptr.read_unaligned().index() };
 
         Self {
+            // SAFETY: `offset = offsets[node_id] <= width()` (CSR invariant 2): at most one past the
+            // neighbours map's end
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
             orig_neigh_ptr,
             orig_off_ptr,
+            // SAFETY: `offsets[node_id + 1]` exists, `node_id < size()` (above) and the map holding
+            // `size() + 1` offsets (CSR invariant 1); it's `>= offset` (CSR invariant 2)
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
             _phantom1: std::marker::PhantomData,
@@ -3581,6 +3759,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
         }
         self.count = self.count.saturating_sub(1);
         let next: (usize, usize);
+        // SAFETY: `count` (just decremented) is below the row's length the iterator started with, so
+        // `neigh_ptr + count` is within the node's row of the neighbours map (CSR invariant 2)
         unsafe {
             next = (
                 self.offset + self.count,
@@ -3603,6 +3783,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         }
         self.count = self.count.saturating_sub(1);
         let next: (usize, usize);
+        // SAFETY: `count` was nonzero, so `neigh_ptr` is still within the node's row (CSR invariant
+        // 2); advancing it moves at most one past the row's end
         self.neigh_ptr = unsafe {
             next = (self.offset, self.neigh_ptr.read_unaligned().index());
             self.neigh_ptr.add(1)
@@ -3654,6 +3836,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> NodeLa
         if std::mem::size_of::<N>() == 0 {
             N::new(0)
         } else {
+            // SAFETY: `idx < size()` (callers iterate `begin..end` within `0..node_count`), and a
+            // non-zero-sized `N` is labelled: the node labels map holds `size()` of them (CSR invariant 1)
             unsafe { *ptr.add(idx) }
         }
     }
@@ -3731,6 +3915,8 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> EdgeLa
         if std::mem::size_of::<E>() == 0 {
             E::new(0)
         } else {
+            // SAFETY: `idx < width()` (callers iterate `begin..end` within `0..edge_count`), and a
+            // non-zero-sized `E` is labelled: the edge labels map holds `width()` of them (CSR invariant 1)
             unsafe { *ptr.add(idx) }
         }
     }
@@ -3810,6 +3996,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 
     #[inline(always)]
     fn read(neigh_ptr: *const Ix, label_ptr: *const E, pos: usize) -> (usize, E) {
+        // SAFETY: `pos < end <= width()` (callers' ranges), within the neighbours map (CSR invariant 1)
         let v = unsafe { (*neigh_ptr.add(pos)).index() };
         let w = EdgeLabels::<'_, N, E, Ix>::read(label_ptr, pos);
         (v, w)
@@ -3918,11 +4105,14 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         // nodes have a zero-width range and are skipped over automatically, landing on the
         // correct source node for `pos` either way.
         while self.node + 1 < self.node_count
+            // SAFETY: `node + 1 < node_count = size()` (checked just before), one of the map's `size() + 1`
+            // offsets (CSR invariant 1)
             && unsafe { (*self.off_ptr.add(self.node + 1)).index() } <= self.pos
         {
             self.node = self.node.saturating_add(1);
         }
         let u = self.node;
+        // SAFETY: `pos < end <= width()` (checked above), within the neighbours map (CSR invariant 1)
         let v = unsafe { (*self.neigh_ptr.add(self.pos)).index() };
         let w = EdgeLabels::<'_, N, E, Ix>::read(self.label_ptr, self.pos);
         self.pos = self.pos.saturating_add(1);
@@ -5000,9 +5190,11 @@ mod test {
     #[repr(transparent)]
     struct TestWeight(usize);
 
+    // SAFETY: `#[repr(transparent)]` over an integer: any bit pattern is valid, no padding
     unsafe impl bytemuck::Zeroable for TestWeight {}
     // SAFETY: as for `Zeroable`: a transparent integer, valid all zeros
     unsafe impl crate::shared_slice::ZeroInit for TestWeight {}
+    // SAFETY: `#[repr(transparent)]` over an integer: any bit pattern is valid, no padding
     unsafe impl bytemuck::Pod for TestWeight {}
 
     impl crate::graph::E for TestWeight {

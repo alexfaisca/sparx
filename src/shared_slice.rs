@@ -328,18 +328,52 @@ impl<T> AbstractedProceduralMemoryMut<T> {
     }
 }
 
+/// A read-only view of `len` `T`s at `ptr`, copied freely across threads (see
+/// [`SharedSliceMut`]'s contract, which it shares but for writes).
 #[derive(Copy, Debug)]
 pub(crate) struct SharedSlice<T> {
     ptr: *const T,
     len: usize,
 }
 
+/// A view of `len` `T`s at `ptr`, copied freely across threads, for parallel loops to read and
+/// write without bounds checks or locks.
+///
+/// # Contract
+///
+/// The unsafe code using these views relies on the following, referred to as the *shared slice
+/// contract* in its `SAFETY` comments. Constructors establish 1 and 2; callers keep 3 and 4.
+///
+/// 1. **Valid memory.** `ptr` points to `len` initialized `T`s (or is dangling, for `len == 0`),
+///    aligned for `T`: a slice, a `Vec` or an allocation the view was made from.
+/// 2. **Lifetime.** That memory outlives every copy of the view: the owner (e.g. an
+///    [`AbstractedProceduralMemoryMut`], or a `Vec` borrowed for a `thread::scope`) is kept alive
+///    while views of it are used, by its callers (views carry no lifetime).
+/// 3. **Disjoint writes.** While several threads hold copies, an element written by one is
+///    neither read nor written by any other until they synchronize (join, or a barrier), unless
+///    every access to it is atomic (`T` an atomic type). Typically each thread owns a range of
+///    indices.
+/// 4. **Bounds.** The unchecked accessors' (`get`, `get_mut`, raw pointer arithmetic) indices are
+///    below `len`: callers derive them from the same sizes the view was allocated with (e.g.
+///    node and edge counts, under the graph's CSR invariants).
 #[derive(Copy, Debug)]
 pub struct SharedSliceMut<T> {
     pub ptr: *mut T,
     len: usize,
 }
 
+/// A multi-producer, multi-consumer queue over a [`SharedSliceMut`]'s memory (its contract
+/// applies), with atomic indices: pushes claim slots with `write`, pops with `read`, and `len`
+/// counts pushed elements.
+///
+/// # Contract
+///
+/// Pushes may run concurrently with each other, and pops with each other, but **not pushes with
+/// pops on the same queue**: a push claims its slot, writes it, then counts it in `len`, so with
+/// pushes finishing out of order `len` may cover a slot claimed but not yet written, which a
+/// concurrent pop would read. Every user alternates phases instead (all pushes, a barrier or a
+/// join, then pops; or one thread doing both), which keeps push and pop free of any per-element
+/// synchronization: a hot loop's cost.
 #[derive(Clone)]
 pub(crate) struct SharedQueueMut<T> {
     pub ptr: *mut T,
@@ -352,13 +386,22 @@ pub(crate) struct SharedQueueMut<T> {
 // Views shared across threads hand out `&T`s from several of them (and, the mutable ones,
 // `&mut T`s): sound only for `T`s that may be so shared (callers keep the elements different
 // threads write apart, or write them atomically).
+// SAFETY: a read-only view only hands out `&T`s, which `T: Sync` lets any thread hold; the
+// memory's validity and lifetime are the shared slice contract's (1, 2).
 unsafe impl<T: Sync> Send for SharedSlice<T> {}
+// SAFETY: as for `Send` above: `&SharedSlice<T>` only yields `&T`s, shareable as `T: Sync`.
 unsafe impl<T: Sync> Sync for SharedSlice<T> {}
 
+// SAFETY: copies on other threads hand out `&T`s and `&mut T`s (`T: Send + Sync`), whose
+// accesses don't race by the shared slice contract (3, disjoint writes; 1 and 2 for the memory).
 unsafe impl<T: Send + Sync> Send for SharedSliceMut<T> {}
+// SAFETY: as for `Send` above, under the shared slice contract (3).
 unsafe impl<T: Send + Sync> Sync for SharedSliceMut<T> {}
 
+// SAFETY: its indices are `Arc<AtomicUsize>`s; its slots are a `SharedSliceMut`'s memory (shared
+// slice contract), claimed by atomic index updates, and pushes don't overlap pops (its contract).
 unsafe impl<T: Send + Sync> Send for SharedQueueMut<T> {}
+// SAFETY: as for `Send` above, under `SharedQueueMut`'s contract (no pushes concurrent with pops).
 unsafe impl<T: Send + Sync> Sync for SharedQueueMut<T> {}
 
 impl<T> Clone for SharedSlice<T> {
@@ -416,6 +459,9 @@ impl<T> AbstractedProceduralMemory<T> {
 
     #[inline(always)]
     pub fn as_slice(&self) -> &[T] {
+        // SAFETY: `slice` views `self.mmap` or `self._vec`, owned by `self` and so alive for the
+        // borrow (contract 2), its `len` checked against their sizes when made (contract 1). The
+        // file's bytes are taken to be valid `T`s (plain data): not checked.
         unsafe { std::slice::from_raw_parts(self.slice.ptr, self.slice.len) }
     }
 
@@ -510,11 +556,17 @@ impl<T> AbstractedProceduralMemoryMut<T> {
 
     #[inline(always)]
     pub fn as_slice(&self) -> &[T] {
+        // SAFETY: `slice` views `self.mmap` (or `self._vec`), owned by `self` and alive for the
+        // borrow (contract 1, 2); no copy writes it meanwhile (contract 3). Zeroed memory is
+        // valid as `T: ZeroInit` (the zeroing constructors' bound); an existing file's bytes
+        // (`from_file_name`) are taken to be valid `T`s (plain data): not checked.
         unsafe { std::slice::from_raw_parts(self.slice.ptr, self.slice.len) }
     }
 
     #[inline(always)]
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: as `as_slice`; `&mut self` excludes other borrows of `self`, and no shared copy
+        // accesses it meanwhile (contract 3).
         unsafe { std::slice::from_raw_parts_mut(self.slice.ptr, self.slice.len) }
     }
 
@@ -592,6 +644,9 @@ impl<T> SharedSlice<T> {
             return Err("file length for o length types should be 1".into());
         }
 
+        // SAFETY: `file_len` is the file's length. The map is sound only while no one truncates or
+        // rewrites the file in place: the crate replaces cache files (`create_new_file`) instead,
+        // but other processes aren't prevented from doing so.
         let mmap = unsafe { MmapOptions::new().len(file_len).map(file)? };
         let len = if size_of::<T>() == 0 {
             1
@@ -610,6 +665,8 @@ impl<T> SharedSlice<T> {
     #[inline(always)]
     pub(crate) fn get(&self, idx: usize) -> &T {
         assert!(idx < self.len);
+        // SAFETY: `idx < len` (asserted), so in bounds of the valid, alive memory (contract 1, 2);
+        // no other copy writes it meanwhile (contract 3).
         unsafe { &*self.ptr.add(idx) }
     }
 
@@ -630,6 +687,8 @@ impl<T> SharedSlice<T> {
 
     #[inline(always)]
     pub(crate) fn as_slice(&self) -> &[T] {
+        // SAFETY: `ptr` and `len` describe valid, alive memory (shared slice contract 1, 2), not
+        // written by any copy while borrowed (contract 3).
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
@@ -639,6 +698,8 @@ impl<T> SharedSlice<T> {
             return None;
         }
         let end = if end > self.len { self.len } else { end };
+        // SAFETY: `start <= len` (checked) and `end <= len` (clamped), contract 1, 2, 3 as above.
+        // `start <= end` is the caller's precondition, NOT checked: `end < start` wraps the length.
         unsafe { Some(std::slice::from_raw_parts(self.ptr.add(start), end - start)) }
     }
 
@@ -649,6 +710,8 @@ impl<T> SharedSlice<T> {
         mmapped: bool,
     ) -> Result<AbstractedProceduralMemory<T>, Box<dyn std::error::Error>> {
         let file = OpenOptions::new().read(true).open(mfn)?;
+        // SAFETY: a read-only map, sound while no one truncates or rewrites `mfn` in place (the
+        // crate replaces cache files instead; other processes aren't prevented from it).
         let mmap = unsafe { MmapOptions::new().map(&file)? };
         let mmap = Arc::new(mmap);
 
@@ -704,6 +767,8 @@ impl<T> SharedSliceMut<T> {
     /// Requires file length to be a multiple of size_of::<T>() (if T is not a zero-sized type,
     /// inwhich case file length has to be 1).
     pub(crate) fn from_file(file: &File) -> Result<(Self, MmapMut), Box<dyn std::error::Error>> {
+        // SAFETY: sound while no one else truncates or writes `file` while mapped: the caller's
+        // (the crate's cache files are replaced, not rewritten in place; not enforced).
         let mmap = unsafe { MmapOptions::new().map_mut(file)? };
         let mmap_len = mmap.len();
 
@@ -751,12 +816,16 @@ impl<T> SharedSliceMut<T> {
     #[inline(always)]
     pub(crate) fn get_mut(&mut self, idx: usize) -> &mut T {
         assert!(idx < self.len, "index {} >= len {}", idx, self.len);
+        // SAFETY: `idx < len` (asserted) within valid, alive memory (contract 1, 2); no other copy
+        // accesses element `idx` while this `&mut` lives (contract 3).
         unsafe { &mut *self.ptr.add(idx) }
     }
 
     #[inline(always)]
     pub(crate) fn get(&self, idx: usize) -> &T {
         assert!(idx < self.len, "index {} >= len {}", idx, self.len);
+        // SAFETY: `idx < len` (asserted) within valid, alive memory (contract 1, 2); no other copy
+        // writes element `idx` while this `&` lives (contract 3).
         unsafe { &*self.ptr.add(idx) }
     }
 
@@ -782,23 +851,30 @@ impl<T> SharedSliceMut<T> {
 
     #[inline(always)]
     pub(crate) fn as_slice(&self) -> &[T] {
+        // SAFETY: `ptr`/`len` describe valid, alive memory (contract 1, 2), not written by any
+        // copy while borrowed (contract 3).
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
     #[inline(always)]
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: as `as_slice`, and no other copy accesses the memory while borrowed (contract 3).
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 
     #[inline(always)]
     pub(crate) fn slice(&self, start: usize, end: usize) -> Option<&[T]> {
         assert!(start <= end && end <= self.len);
+        // SAFETY: `start <= end <= len` (asserted), within valid, alive memory (contract 1, 2),
+        // not written by any copy while borrowed (contract 3).
         unsafe { Some(std::slice::from_raw_parts(self.ptr.add(start), end - start)) }
     }
 
     #[inline(always)]
     pub(crate) fn mut_slice(&mut self, start: usize, end: usize) -> Option<&mut [T]> {
         assert!(start <= end && end <= self.len);
+        // SAFETY: `start <= end <= len` (asserted), within valid, alive memory (contract 1, 2),
+        // accessed by no other copy while borrowed (contract 3).
         unsafe {
             Some(std::slice::from_raw_parts_mut(
                 self.ptr.add(start),
@@ -810,6 +886,8 @@ impl<T> SharedSliceMut<T> {
     // SAFETY: Only if 0 is a valid bit-pattern for T (true for integers/floats).
     fn zero_out(&mut self, start: usize, end: usize) {
         assert!(start <= end && end <= self.len);
+        // SAFETY: `start <= end <= len` (asserted), valid alive memory (contract 1, 2), written by
+        // no other copy meanwhile (contract 3). All-zero `T`s are the caller's (not checked).
         unsafe {
             std::ptr::write_bytes(self.ptr.add(start), 0, end - start);
         }
@@ -817,6 +895,8 @@ impl<T> SharedSliceMut<T> {
 
     // SAFETY: Only if 0 is a valid bit-pattern for T (true for integers/floats).
     pub(crate) fn zero_out_bytes(&mut self) -> Self {
+        // SAFETY: exactly the view's `len` elements, valid alive memory (contract 1, 2), accessed
+        // by no other copy meanwhile (contract 3). All-zero `T`s are the caller's (not checked).
         unsafe {
             std::ptr::write_bytes(self.ptr, 0, self.len);
         }
@@ -857,6 +937,9 @@ impl<T> SharedSliceMut<T> {
         len: usize,
     ) -> Option<usize> {
         assert!(idx + len <= self.len);
+        // SAFETY: the destination `idx..idx + len` is in bounds (asserted). The source's
+        // `from + len <= slice.len`, and the two ranges not overlapping, are the caller's: NOT
+        // checked (hot loop). Both views' memory per the shared slice contract (1, 2, 3).
         unsafe {
             std::ptr::copy_nonoverlapping(slice.ptr().add(from), self.ptr.add(idx), len);
         };
@@ -872,6 +955,9 @@ impl<T> SharedSliceMut<T> {
         len: usize,
     ) -> Option<usize> {
         assert!(idx + len <= self.len);
+        // SAFETY: the destination `idx..idx + len` is in bounds (asserted). The source's
+        // `from + len <= slice.len`, and the two ranges not overlapping, are the caller's: NOT
+        // checked (hot loop). Both views' memory per the shared slice contract (1, 2, 3).
         unsafe {
             std::ptr::copy_nonoverlapping(slice.ptr().add(from), self.ptr.add(idx), len);
         };
@@ -882,6 +968,8 @@ impl<T> SharedSliceMut<T> {
     pub(crate) fn write_slice(&mut self, idx: usize, slice: &[T]) -> Option<usize> {
         // if idx == len but slice.len() == 0, the write should be valid
         assert!(idx + slice.len() <= self.len);
+        // SAFETY: destination `idx..idx + slice.len()` in bounds (asserted), valid alive memory
+        // (contract 1, 2); `slice` doesn't overlap it, as no other copy accesses it meanwhile (3).
         unsafe {
             std::ptr::copy_nonoverlapping(slice.as_ptr(), self.ptr.add(idx), slice.len());
         };
@@ -980,6 +1068,8 @@ impl<T> SharedSliceMut<T> {
             as u64;
         file.set_len(file_len)?;
 
+        // SAFETY: `file` was just created (`create_new_file`), so no one else maps or writes it,
+        // unless another process opens it by path meanwhile (not prevented).
         let mut mmap = unsafe { MmapOptions::new().map_mut(&file)? };
 
         let mut vec: Vec<T> = Vec::new();
@@ -1041,6 +1131,9 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
         let write_idx = self.write.fetch_add(slice.len(), Ordering::SeqCst);
         // `<=`: a slice filling the queue exactly fits
         if write_idx + slice.len() <= self.max {
+            // SAFETY: `write_idx..write_idx + slice.len()` is within `max` (checked) and claimed by
+            // the `fetch_add`: the write index only grows, so no other push claims any of it. No
+            // pop runs meanwhile (`SharedQueueMut`'s contract).
             unsafe {
                 std::ptr::copy_nonoverlapping(slice.as_ptr(), self.ptr.add(write_idx), slice.len());
             };
@@ -1054,6 +1147,8 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
     pub(crate) fn push(&mut self, el: T) -> Option<usize> {
         let write_idx = self.write.fetch_add(1, Ordering::SeqCst);
         if write_idx < self.max {
+            // SAFETY: `write_idx < max` (checked), a slot claimed by the `fetch_add`; no pop runs
+            // meanwhile (`SharedQueueMut`'s contract). Overwrites a `T: Copy`: nothing to drop.
             unsafe { *self.ptr.add(write_idx) = el };
             self.len.fetch_add(1, Ordering::SeqCst);
             Some(write_idx)
@@ -1062,7 +1157,8 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
         }
     }
 
-    /// Never decrement length! read from beginning to avoid contention problems with concurrent push() / pop().
+    /// Never decrement length! read from beginning to avoid contention problems with concurrent
+    /// pop()s (not concurrent push()es: see the type's contract).
     pub(crate) fn pop(&mut self) -> Option<T> {
         let idx = self
             .read
@@ -1075,6 +1171,8 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
             })
             .ok();
         if let Some(offset) = idx {
+            // SAFETY: `offset < len <= max`, claimed by the update above, and pushed: no push runs
+            // concurrently (`SharedQueueMut`'s contract), so it's written and not being written.
             Some(unsafe { *self.ptr.add(offset) })
         } else {
             None
@@ -1112,11 +1210,15 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
 
     #[inline(always)]
     pub(crate) fn as_slice(&self) -> &[T] {
+        // SAFETY: `len() <= max`, the pushed slots, in valid alive memory (shared slice contract
+        // 1, 2); no push writes them meanwhile (`SharedQueueMut`'s contract).
         unsafe { std::slice::from_raw_parts(self.ptr, self.len()) }
     }
 
     #[inline(always)]
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: as `as_slice`; no clone of the queue accesses these slots while borrowed (shared
+        // slice contract 3, not enforced: clones share the memory).
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len()) }
     }
 
@@ -1136,9 +1238,18 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
             }
             end
         };
+        // SAFETY: needs `start <= end <= len <= max`. Only checked when `end <= len`: for
+        // `end > len` (clamped to `len`), `start <= len` is the caller's, NOT checked (else
+        // `ptr.add(start)` leaves the allocation and `end - start` wraps).
         unsafe { Some(SharedSliceMut::new(self.ptr.add(start), end - start)) }
     }
 
+    /// A view of the queue's whole memory, `max` slots, ignoring its indices.
+    ///
+    /// # Safety
+    ///
+    /// The view bypasses the queue's slot claiming: the caller must not access through it slots
+    /// that pushes or pops on the queue (or its clones) access meanwhile (shared slice contract 3).
     pub(crate) unsafe fn raw_slice(&self) -> SharedSliceMut<T> {
         SharedSliceMut::new(self.ptr, self.max)
     }
@@ -1216,6 +1327,7 @@ impl<T> std::ops::DerefMut for ScratchMem<T> {
 impl<T> Drop for ScratchMem<T> {
     fn drop(&mut self) {
         // unmapped first: some platforms won't remove a mapped file
+        // SAFETY: `mem` is dropped only here, once, and not used afterwards (only `file_name` is).
         unsafe { ManuallyDrop::drop(&mut self.mem) };
         let _ = remove_if_exists(&self.file_name);
     }
@@ -1282,7 +1394,8 @@ impl<T> ScratchStack<T> {
             return None;
         }
         self.len -= 1;
-        // initialized (pushed), and no longer the stack's
+        // SAFETY: slot `len` (bounds checked by indexing) was initialized by `push`, and with `len`
+        // decremented it's no longer the stack's, so it's read (moved out) only once.
         Some(unsafe { self.mem[self.len].assume_init_read() })
     }
 
@@ -1300,21 +1413,24 @@ impl<T> ScratchStack<T> {
     pub(crate) fn clear(&mut self) {
         let elements: *mut [T] = self.as_mut_slice();
         self.len = 0;
-        // initialized, and no longer the stack's
+        // SAFETY: `elements` are the first `len` slots, initialized by `push`, and no longer the
+        // stack's (`len` is 0 first, so a panicking drop can't make them dropped twice).
         unsafe { std::ptr::drop_in_place(elements) };
     }
 
     /// The stack's elements, bottom first.
     #[inline(always)]
     pub(crate) fn as_slice(&self) -> &[T] {
-        // the first `len` are initialized
+        // SAFETY: the first `len <= capacity` slots are initialized (by `push`), and
+        // `MaybeUninit<T>` has `T`'s layout; `mem` is owned by `self`, alive for the borrow.
         unsafe { std::slice::from_raw_parts(self.mem.as_ptr() as *const T, self.len) }
     }
 
     /// The stack's elements, bottom first.
     #[inline(always)]
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
-        // the first `len` are initialized
+        // SAFETY: as `as_slice`; `&mut self` makes the borrow exclusive (`mem`'s views are
+        // never handed out).
         unsafe { std::slice::from_raw_parts_mut(self.mem.as_mut_ptr() as *mut T, self.len) }
     }
 }
@@ -1696,9 +1812,7 @@ mod tests {
     fn from_file_u64_ok() {
         // prepare 3 u64s
         let vals: [u64; 3] = [10, 20, 30];
-        let bytes = unsafe {
-            std::slice::from_raw_parts(vals.as_ptr() as *const u8, vals.len() * size_of::<u64>())
-        };
+        let bytes: &[u8] = bytemuck::cast_slice(&vals);
         let p = temp_path("u64_ok.bin");
         let f = create_file_with_bytes(&p, bytes);
 
@@ -1857,12 +1971,7 @@ mod tests {
     #[test]
     fn from_file_u64_ok_and_write() {
         let vals: [u64; 3] = [100, 200, 300];
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                vals.as_ptr() as *const u8,
-                vals.len() * std::mem::size_of::<u64>(),
-            )
-        };
+        let bytes: &[u8] = bytemuck::cast_slice(&vals);
         let p = temp_path("u64_ok_mut.bin");
         let f = create_rw_file_with_bytes(&p, bytes); // <-- was read-only
 
@@ -1949,11 +2058,13 @@ mod tests {
         let ss = SharedSliceMut::from_slice(&mut a);
 
         // same size
+        // SAFETY: `u32` to `u32`: the same type, size and alignment
         let b: Option<SharedSliceMut<u32>> = unsafe { ss.cast::<u32>() };
         assert!(b.is_some());
         assert_eq!(b.unwrap().len(), ss.len());
 
         // different size
+        // SAFETY: the sizes differ, so `cast` returns `None`: no view is made
         let c: Option<SharedSliceMut<u64>> = unsafe { ss.cast::<u64>() };
         assert!(c.is_none());
     }
@@ -2195,9 +2306,7 @@ mod tests {
     fn apm_from_file_name_u64_and_basic_ops() {
         // prepare 3 u64s
         let vals: [u64; 3] = [10, 20, 30];
-        let bytes = unsafe {
-            std::slice::from_raw_parts(vals.as_ptr() as *const u8, vals.len() * size_of::<u64>())
-        };
+        let bytes: &[u8] = bytemuck::cast_slice(&vals);
         let p = temp_path("imm_u64.bin");
         write_bytes(&p, bytes);
 
@@ -2264,10 +2373,12 @@ mod tests {
         // read back and check the four u64s
         let raw = read_all(&p);
         assert_eq!(raw.len(), 4 * size_of::<u64>());
-        let back: &[u64] = unsafe {
-            std::slice::from_raw_parts(raw.as_ptr() as *const u64, raw.len() / size_of::<u64>())
-        };
-        assert_eq!(back, &[7, 8, 333, 400]);
+        // (decoded, not cast: a `Vec<u8>` isn't aligned for `u64`)
+        let back: Vec<u64> = raw
+            .chunks_exact(size_of::<u64>())
+            .map(|c| u64::from_ne_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(back, [7, 8, 333, 400]);
 
         let _ = fs::remove_file(p);
     }

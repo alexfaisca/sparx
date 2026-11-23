@@ -69,6 +69,7 @@ impl CudaBackend {
         if !unsafe { cudarc::driver::sys::is_culib_present() } {
             return Err("error the NVIDIA driver's CUDA library wasn't found".into());
         }
+        // SAFETY: as above, for NVRTC's library: a load attempt, reporting failure as `false`
         if !unsafe { cudarc::nvrtc::sys::is_culib_present() } {
             return Err("error NVRTC (the CUDA toolkit's runtime compiler) wasn't found".into());
         }

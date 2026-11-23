@@ -89,6 +89,8 @@ mod _verify {
                 let mut found = false;
                 for (idx, dest_node) in c_neighbours.enumerate() {
                     if dest_node == n_node {
+                        // SAFETY: `graph.neighbours(c_node)` succeeded, so `c_node < size()`: `offsets[c_node]`
+                        // is in the offsets map (CSR invariant 1)
                         let b_idx = unsafe { edge_indexes.add(c_node).read() }.index();
                         let e_idx = b_idx + idx;
                         if !check[e_idx] {

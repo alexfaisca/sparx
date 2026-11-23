@@ -18,6 +18,8 @@ impl<'g, Ix: graph::IndexType, E: graph::E> Csr<'g, Ix, E> {
         let targets = SharedSlice::<Ix>::new(g.neighbours_ptr(), g.width());
         let weights = SharedSlice::<E>::new(g.edge_labels_ptr(), g.width());
         // the slices live as long as `g`'s maps
+        // SAFETY: the maps hold these counts of `Ix`/`E` (CSR invariant 1), outlive the `'g`
+        // borrow of `g` (invariant 3), and are never written while mapped (invariant 4).
         unsafe {
             Self {
                 offsets: std::slice::from_raw_parts(

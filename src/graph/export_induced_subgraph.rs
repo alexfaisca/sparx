@@ -36,9 +36,11 @@ mod test {
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
     #[repr(transparent)]
     struct Weight(usize);
+    // SAFETY: `#[repr(transparent)]` over an integer: any bit pattern is valid, no padding
     unsafe impl bytemuck::Zeroable for Weight {}
     // SAFETY: as for `Zeroable`: a transparent integer, valid all zeros
     unsafe impl crate::shared_slice::ZeroInit for Weight {}
+    // SAFETY: `#[repr(transparent)]` over an integer: any bit pattern is valid, no padding
     unsafe impl bytemuck::Pod for Weight {}
     impl crate::graph::E for Weight {
         fn new(v: usize) -> Self {

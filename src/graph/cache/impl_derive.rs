@@ -426,6 +426,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
             )?;
             {
                 use fst::Streamer;
+                // SAFETY: a read-only map of this graph's finished metalabel file, which is never
+                // written while mapped (CSR invariant 4); the output goes to a new file.
                 let source = fst::Map::new(unsafe {
                     memmap2::Mmap::map(&std::fs::File::open(&self.metalabel_filename)?)?
                 })?;

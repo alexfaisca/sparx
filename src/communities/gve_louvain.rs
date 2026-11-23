@@ -949,6 +949,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
         let new_comm_load = new_comm_count.div_ceil(threads);
 
         let synchronize = Arc::new(Barrier::new(threads));
+        // SAFETY: `Ix::Atomic: AccumulatorAtomic<Plain = Ix>` has `Ix`'s size and alignment; the
+        // atomic view is only used for the add phase, which a barrier separates from plain reads.
         let counter = unsafe {
             next_index
                 .cast::<Ix::Atomic>()
@@ -1460,9 +1462,11 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
             let tot_deg = next_weights.par_zero_out_bytes();
             self.finish_modularity::<W>(int_deg, tot_deg, communities, node_count, prev_comm_count)?
         } else if let (Some(mut int_deg), Some(mut tot_deg)) =
+            // SAFETY: `cast` checks `Ix` is 8 bytes (`u64`/`usize`, aligned as `f64`); `helper` and
+            // `coms` are no longer read as `Ix`, and are zeroed (valid `f64`s) before use.
             (unsafe { helper.cast::<f64>() }, unsafe {
-                coms.cast::<f64>()
-            })
+                    coms.cast::<f64>()
+                })
         {
             // rare case (|V| > |E|): `Ix` happens to be 8 bytes wide, matching `f64` --- reuse
             // `helper`/`coms` in place, no extra allocation.
@@ -1474,9 +1478,11 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
                 prev_comm_count,
             )?
         } else if let (Some(mut int_deg), Some(mut tot_deg)) =
+            // SAFETY: `cast` checks `Ix` is 4 bytes (`u32`, aligned as `f32`); `helper` and `coms`
+            // are no longer read as `Ix`, and are zeroed (valid `f32`s) before use.
             (unsafe { helper.cast::<f32>() }, unsafe {
-                coms.cast::<f32>()
-            })
+                    coms.cast::<f32>()
+                })
         {
             // rare case (|V| > |E|): `Ix` happens to be 4 bytes wide, matching `f32` --- reuse
             // `helper`/`coms` in place, no extra allocation.

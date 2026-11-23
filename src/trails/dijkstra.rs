@@ -671,6 +671,8 @@ pub(crate) fn distances_into<N: graph::N, E: graph::E, Ix: graph::IndexType, Dir
             // `f64`s as their bits, for atomic minima (of the same size, and here aligned)
             let ptr = out.as_mut_ptr();
             assert_eq!(ptr as usize % std::mem::align_of::<AtomicU64>(), 0);
+            // SAFETY: `out`'s `n` `f64`s, exclusively borrowed: `AtomicU64` has `f64`'s size,
+            // alignment checked above, and any bits are a valid `u64`; `out` is unused meanwhile.
             let atomics = unsafe { std::slice::from_raw_parts(ptr as *const AtomicU64, n) };
             delta_stepping(g, source, atomics, delta, threads)
         }
@@ -736,6 +738,8 @@ fn hop_distances<N: graph::N, E: graph::E, Ix: graph::IndexType, Dir: Directedne
         // `f64`s as their bits, for compare-and-swaps (of the same size, and here aligned)
         let ptr = out.as_mut_ptr();
         assert_eq!(ptr as usize % std::mem::align_of::<AtomicU64>(), 0);
+        // SAFETY: `out`'s `n` `f64`s, exclusively borrowed: `AtomicU64` has `f64`'s size,
+        // alignment checked above; `out` isn't accessed directly while `dist` is used.
         let dist = unsafe { std::slice::from_raw_parts(ptr as *const AtomicU64, n) };
         const UNREACHED: u64 = f64::INFINITY.to_bits();
         const CHUNK: usize = 256;

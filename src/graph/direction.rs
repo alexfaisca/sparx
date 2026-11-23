@@ -321,6 +321,8 @@ impl<N: super::N, E: super::E, Ix: IndexType, Dir: Directedness> GraphMemoryMap<
 
     /// An arc `u -> v` without a reverse `v -> u` (with multiplicity), if the graph has any.
     fn asymmetric_arc(&self) -> Result<Option<(usize, usize)>, Box<dyn std::error::Error>> {
+        // SAFETY: the offsets map's `offsets_size()` `Ix`s (CSR invariant 1), alive and unchanged
+        // while `self` is borrowed (invariants 3, 4).
         let offsets =
             unsafe { std::slice::from_raw_parts(self.offsets_ptr(), self.offsets_size()) };
         find_asymmetric_arc(offsets, &self[..], self.thread_num())
@@ -933,9 +935,11 @@ mod tests {
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
     #[repr(transparent)]
     struct Weight(usize);
+    // SAFETY: `#[repr(transparent)]` over an integer: any bit pattern is valid, no padding
     unsafe impl bytemuck::Zeroable for Weight {}
     // SAFETY: as for `Zeroable`: a transparent integer, valid all zeros
     unsafe impl crate::shared_slice::ZeroInit for Weight {}
+    // SAFETY: `#[repr(transparent)]` over an integer: any bit pattern is valid, no padding
     unsafe impl bytemuck::Pod for Weight {}
     impl crate::graph::E for Weight {
         fn new(v: usize) -> Self {

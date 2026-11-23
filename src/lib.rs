@@ -1,3 +1,7 @@
+// every `unsafe` block and impl says why it's sound (`// SAFETY: ...`): CI runs clippy with it
+// denied
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 // without an input format, graphs can't be loaded at all
 #[cfg(not(any(feature = "mtx", feature = "ggcat", feature = "nodes_edges")))]
 compile_error!(

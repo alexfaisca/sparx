@@ -104,6 +104,8 @@ fn main() {
 
     // Set BRUIJNX_VERBOSE environment varioble (if = "1" then program operates in verbose mode
     // else program operates in non-verbose mode).
+    // SAFETY: the first thing `main` does after parsing arguments: no other thread exists yet
+    // to read or write the environment concurrently.
     unsafe { std::env::set_var("BRUIJNX_VERBOSE", if args.verbose { "1" } else { "0" }) };
 
     if BITS < BITS_U64 {
@@ -1350,6 +1352,8 @@ fn next_run_id() -> u128 {
         .unwrap()
         .as_secs() as u128;
     let pid = std::process::id() as u128;
+    // SAFETY: `CTR` is only touched here, and this is only called from the main thread (the
+    // profiling loop `main` runs), so its accesses never race.
     let c = unsafe {
         CTR = CTR.wrapping_add(1);
         CTR as u128

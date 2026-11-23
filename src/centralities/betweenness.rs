@@ -705,6 +705,8 @@ fn parallel_levels<N: graph::N, E: graph::E, Ix: graph::IndexType, Dir: Directed
     let ptr = levels_mem.as_mut_slice().as_mut_ptr();
     assert_eq!(ptr as usize % std::mem::align_of::<AtomicU32>(), 0);
     // `u32`s as atomics (of the same size, and here aligned), each node claimed by one thread
+    // SAFETY: `levels_mem`'s `n` initialized `u32`s, dropped only after `levels`' last use;
+    // `AtomicU32` has `u32`'s size, alignment asserted above; no non-atomic access meanwhile.
     let levels = unsafe { std::slice::from_raw_parts(ptr as *const AtomicU32, n) };
     let frontiers_mem = [
         SharedSliceMut::<usize>::working_mem(&files[1], n)?,
@@ -890,6 +892,8 @@ fn kadabra<N: graph::N, E: graph::E, Ix: graph::IndexType, Dir: Reversible>(
     let ptr = counts_mem.as_mut_slice().as_mut_ptr();
     assert_eq!(ptr as usize % std::mem::align_of::<AtomicU32>(), 0);
     // `u32`s as atomics (of the same size, and here aligned), for the threads' increments
+    // SAFETY: `counts_mem`'s `n` initialized `u32`s, dropped only after `counts`' last use;
+    // `AtomicU32` has `u32`'s size, alignment asserted above; no non-atomic access meanwhile.
     let counts = unsafe { std::slice::from_raw_parts(ptr as *const AtomicU32, n) };
 
     // samples taken a few at a time; epochs grow geometrically, the stopping rule checked after

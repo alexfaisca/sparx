@@ -123,6 +123,7 @@ macro_rules! label {
         // SAFETY: a transparent wrapper of an integer, which is `Pod` (asserted below): any bit
         // pattern is valid, zeroes included, and there's no padding
         unsafe impl $crate::graph::__bytemuck::Zeroable for $name {}
+        // SAFETY: as for `Zeroable`: an integer's bytes, any bit pattern valid, no padding
         unsafe impl $crate::graph::__bytemuck::Pod for $name {}
         // SAFETY: as for `Zeroable` above: all zeros is a valid integer
         unsafe impl $crate::shared_slice::ZeroInit for $name {}

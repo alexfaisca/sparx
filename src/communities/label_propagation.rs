@@ -397,6 +397,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Dir: Reversible>
         let label_ptr = labels.as_mut_slice().as_mut_ptr();
         assert_eq!(label_ptr as usize % std::mem::align_of::<Ix::Atomic>(), 0);
         // (`Ix::Atomic`'s `Plain` is `Ix`: the same size, and here aligned)
+        // SAFETY: `labels`' first `n` `Ix`s (initialized above, mapped while `labels` lives);
+        // `AccumulatorAtomic` guarantees the layout; plain accesses resume after the scope.
         let atomics: &[Ix::Atomic] =
             unsafe { std::slice::from_raw_parts(label_ptr as *const Ix::Atomic, n) };
         let limit = (options.tolerance * n as f64).floor() as usize;
@@ -606,6 +608,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Dir: Reversible>
             super::directed_louvain::directed_modularity(g, communities)?
         } else {
             // `Dir` is `Undirected`: `g` is a `Graph`
+            // SAFETY: `Directedness` is sealed, `Undirected` its only impl with `!DIRECTED`, so here
+            // `Dir` = `Undirected` and both are the same type: the cast is an identity.
             let g =
                 unsafe { &*(g as *const GraphMemoryMap<N, E, Ix, Dir> as *const Graph<N, E, Ix>) };
             if E::is_weighted() {

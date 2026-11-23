@@ -25,6 +25,21 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  unsafe-docs:
+    name: Unsafe code documented
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # only these lints: every `unsafe` block and impl justified by a `// SAFETY:` comment, and
+      # every `unsafe fn` by a `# Safety` section (CUDA is loaded at runtime: no toolkit needed)
+      - run: >-
+          cargo clippy --workspace --all-targets --all-features --
+          -A clippy::all -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
+
   test:
     name: Test${{ matrix.gpu && ' (gpu, on lavapipe)' || '' }}
     runs-on: ubuntu-latest

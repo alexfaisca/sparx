@@ -236,6 +236,7 @@ pub(crate) fn copy_to_downward_edges<Ix: graph::IndexType, C: Copy + Send + Sync
     struct Counts<C>(*mut C);
     // SAFETY: threads never access the same count, one writing it, at once (see above)
     unsafe impl<C> Send for Counts<C> {}
+    // SAFETY: as for `Send`: concurrent accesses touch different counts, or only read
     unsafe impl<C> Sync for Counts<C> {}
     assert_eq!(edge_reciprocal.len(), counts.len());
     let shared = Counts(counts.as_mut_ptr());

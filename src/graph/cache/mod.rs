@@ -163,6 +163,8 @@ pub unsafe trait AccumulatorAtomic:
 
 macro_rules! impl_accumulator_atomic {
     ($atomic:ty, $plain:ty) => {
+        // SAFETY: only instantiated below with `portable_atomic`'s `AtomicUN`/`uN` pairs, which
+        // `portable_atomic` documents as having the same size and in-memory representation.
         unsafe impl AccumulatorAtomic for $atomic {
             type Plain = $plain;
 
@@ -446,6 +448,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
                         .write(true)
                         .open(&h_fn)?;
                     helper_file.set_len(file_length)?;
+                    // SAFETY: `helper_file` is a cache helper file just created (truncated) for
+                    // this decode; nothing else maps or modifies it while `mmap` lives.
                     let mut mmap = unsafe { MmapOptions::new().map_mut(&helper_file)? };
 
                     // Decompress .lz4 using lz4 extern crate
@@ -459,6 +463,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
                             // unmapped before resizing: Windows can't resize mapped files
                             drop(mmap);
                             helper_file.set_len(file_length)?;
+                            // SAFETY: the same private helper file, remapped after the old map
+                            // was dropped; its length was just set to `file_length`.
                             mmap = unsafe {
                                 MmapOptions::new()
                                     .len(file_length as usize)
@@ -481,6 +487,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
                     // unmapped before resizing: Windows can't resize mapped files
                     drop(mmap);
                     helper_file.set_len(file_length)?;
+                    // SAFETY: the same private helper file, remapped after the old map was
+                    // dropped; its length was just set to `file_length`.
                     mmap = unsafe {
                         MmapOptions::new()
                             .len(file_length as usize)
@@ -508,6 +516,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
                         .open(path.as_ref())?;
                     let file_length = file.metadata()?.len();
                     (
+                        // SAFETY: a read-only map of the user's input file, read once to parse
+                        // it; assumes (memmap2's contract) it isn't modified meanwhile.
                         unsafe { MmapOptions::new().len(file_length as usize).map(&file)? },
                         None,
                     )
@@ -522,6 +532,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
                         .open(path.as_ref())?;
                     let file_length = file.metadata()?.len();
                     (
+                        // SAFETY: a read-only map of the user's input file, read once to parse
+                        // it; assumes (memmap2's contract) it isn't modified meanwhile.
                         unsafe { MmapOptions::new().len(file_length as usize).map(&file)? },
                         None,
                     )
@@ -536,6 +548,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
                         .open(path.as_ref())?;
                     let file_length = file.metadata()?.len();
                     (
+                        // SAFETY: a read-only map of the user's input file, read once to parse
+                        // it; assumes (memmap2's contract) it isn't modified meanwhile.
                         unsafe { MmapOptions::new().len(file_length as usize).map(&file)? },
                         None,
                     )
@@ -1454,6 +1468,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
             let maps: Result<Vec<_>, _> = batch_paths
                 .iter()
                 .map(|p| {
+                    // SAFETY: a read-only map of a temporary FST batch file the parser finished
+                    // writing (its writers done) before the merge; nothing writes it meanwhile.
                     let mmap = unsafe {
                         MmapOptions::new()
                             .map(&OpenOptions::new().read(true).create(false).open(p)?)?
@@ -1934,6 +1950,8 @@ impl<N: super::N, E: super::E, Ix: IndexType> GraphCache<N, E, Ix> {
         Box<dyn std::error::Error>,
     > {
         // this works because freshly mmapped files are zeroed (so degrees[|V|] = 0)
+        // SAFETY: `D: AccumulatorAtomic` guarantees `D` and `D::Plain` share size and alignment;
+        // accumulation is over (`degrees` moved in, no writers left), and it's returned alive.
         let mut degrees_s = unsafe {
             degrees.shared_slice().cast::<D::Plain>().ok_or_else(
                 || -> Box<dyn std::error::Error> { "error getting non atomic slice".into() },
