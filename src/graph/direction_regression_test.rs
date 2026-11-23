@@ -583,33 +583,54 @@ fn instances_of_one_entry_run_algorithms_concurrently() {
         .collect();
     let components = ConnectedComponents::new(&g).unwrap().components().to_vec();
 
+    // a thread that fails keeps meeting the other at the barrier (rather than leaving it waiting
+    // there forever), skipping its runs: its failure is reported once both are done
     let barrier = Barrier::new(2);
+    let failure = std::sync::Mutex::new(None::<String>);
     std::thread::scope(|scope| {
         for _ in 0..2 {
             scope.spawn(|| {
                 let h =
                     Graph::<VoidLabel, VoidLabel, usize>::open(g.cache_filename(), None, Some(2))
                         .unwrap();
+                let mut failed = false;
                 for _ in 0..10 {
                     barrier.wait();
-                    let mut bz = AlgoBatageljZaversnik::new(&h).unwrap();
-                    let mut t = Triangles::<_, _, _, u8>::new_tx(&h).unwrap();
-                    let mut cc = ConnectedComponents::new(&h).unwrap();
-                    assert_eq!(bz.k_cores(), cores.as_slice());
-                    let got: Vec<u8> = t
-                        .all_triangles()
-                        .iter()
-                        .map(|c| c.load(portable_atomic::Ordering::Relaxed))
-                        .collect();
-                    assert_eq!(got, triangles);
-                    assert_eq!(cc.components(), components.as_slice());
-                    bz.drop_cache().unwrap();
-                    t.drop_cache().unwrap();
-                    cc.drop_cache().unwrap();
+                    if failed {
+                        continue;
+                    }
+                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut bz = AlgoBatageljZaversnik::new(&h).unwrap();
+                        let mut t = Triangles::<_, _, _, u8>::new_tx(&h).unwrap();
+                        let mut cc = ConnectedComponents::new(&h).unwrap();
+                        assert_eq!(bz.k_cores(), cores.as_slice());
+                        let got: Vec<u8> = t
+                            .all_triangles()
+                            .iter()
+                            .map(|c| c.load(portable_atomic::Ordering::Relaxed))
+                            .collect();
+                        assert_eq!(got, triangles);
+                        assert_eq!(cc.components(), components.as_slice());
+                        bz.drop_cache().unwrap();
+                        t.drop_cache().unwrap();
+                        cc.drop_cache().unwrap();
+                    }));
+                    if let Err(panic) = run {
+                        failed = true;
+                        let message = panic
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_default();
+                        failure.lock().unwrap().get_or_insert(message);
+                    }
                 }
             });
         }
     });
+    if let Some(message) = failure.into_inner().unwrap() {
+        panic!("an instance failed: {message}");
+    }
 }
 
 /// Rebuilding an entry (the same id, another dataset) while an instance maps it: the instance

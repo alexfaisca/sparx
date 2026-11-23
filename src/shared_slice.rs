@@ -1214,6 +1214,11 @@ impl<T> Drop for ScratchStack<T> {
 /// Removes a file if there's one: its readers (memory maps, open handles) keep it until they're
 /// done with it, and a file created in its place is a new one.
 pub(crate) fn remove_if_exists<P: AsRef<std::path::Path>>(path: P) -> std::io::Result<()> {
+    // (on Windows, out of the way first: see `set_aside`)
+    #[cfg(windows)]
+    let Some(path) = set_aside(path.as_ref())? else {
+        return Ok(());
+    };
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -1242,6 +1247,53 @@ fn write_new_file_raw<T, P: AsRef<std::path::Path>>(path: P, values: &[T]) -> st
     file.flush()
 }
 
+/// Moves the file at `path`, if any, to a name of its own (returned), for it to be removed there:
+/// on Windows, a removed file another instance still has open may only be marked for deletion,
+/// keeping its name until that instance closes it, and meanwhile removing it again or creating a
+/// file there fails ("access denied"). Renamed first, its name is free at once, and the renamed
+/// file is removed when that instance closes it.
+///
+/// Another instance moving or removing the same file at once may make the rename fail ("access
+/// denied") while that's in progress: it's retried, briefly (see [`retry_while_denied`]).
+#[cfg(windows)]
+fn set_aside(path: &std::path::Path) -> std::io::Result<Option<std::ffi::OsString>> {
+    static SET_ASIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(format!(
+        ".{}.{}.old",
+        std::process::id(),
+        SET_ASIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    match retry_while_denied(|| std::fs::rename(path, &aside)) {
+        Ok(()) => Ok(Some(aside)),
+        // (another instance moved or removed it first)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `op`, retried while Windows denies it (up to about a second, backing off): files another
+/// instance is moving, removing or creating at once are briefly inaccessible, "access denied",
+/// where Unix has no such state.
+#[cfg(windows)]
+fn retry_while_denied<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut wait = std::time::Duration::from_micros(100);
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        match op() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && waited < std::time::Duration::from_secs(1) =>
+            {
+                std::thread::sleep(wait);
+                waited += wait;
+                wait = (wait * 2).min(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Creates a new, empty file at `path`, in place of any there: readers of the one there keep it.
 /// Never opens another's: if another file appears at `path` between removing the old one and
 /// creating this one (another writer's), that's removed in turn, until this one is created.
@@ -1250,12 +1302,20 @@ pub(crate) fn create_new_file<P: AsRef<std::path::Path>>(
 ) -> std::io::Result<std::fs::File> {
     loop {
         remove_if_exists(path.as_ref())?;
-        match OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(path.as_ref())
-        {
+        let create = || {
+            OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(path.as_ref())
+        };
+        // (on Windows, while another instance is creating or removing a file there, creating it
+        // may be briefly denied: see `retry_while_denied`)
+        #[cfg(windows)]
+        let created = retry_while_denied(create);
+        #[cfg(not(windows))]
+        let created = create();
+        match created {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             file => return file,
         }
