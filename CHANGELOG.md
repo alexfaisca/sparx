@@ -59,6 +59,9 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
   leaving it uninitialized.
 * `graph[a..b]` panics unless `a <= b <= width()`, as slices do, rather than reading past the
   neighbours map.
+* A push onto a full `SharedQueueMut` (crate internal) leaves it full: one that failed for
+  lack of room no longer hands its slots back, which, with pushes failing concurrently, could
+  hand one slot to two pushes.
 
 ### Fixed
 

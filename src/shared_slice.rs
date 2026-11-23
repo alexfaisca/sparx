@@ -1024,6 +1024,11 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
         self.len.load(Ordering::Relaxed) == 0
     }
 
+    /// Pushes `slice` whole, returning where it starts, or `None` if it doesn't fit. Like
+    /// [`push`](Self::push), a failed push isn't undone: the queue stays full afterwards, even
+    /// for slices that would have fit. Handing the claimed slots back instead would race: with
+    /// pushes failing concurrently, a give-back can lower the write index under another failed
+    /// push's claim, whose own give-back later hands a slot already handed out a second time.
     pub(crate) fn push_slice(&mut self, slice: &[T]) -> Option<usize> {
         let write_idx = self.write.fetch_add(slice.len(), Ordering::SeqCst);
         // `<=`: a slice filling the queue exactly fits
@@ -1034,12 +1039,6 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
             self.len.fetch_add(slice.len(), Ordering::SeqCst);
             Some(write_idx)
         } else {
-            println!(
-                "Failed to push write_idx {} slice len {}",
-                write_idx,
-                slice.len()
-            );
-            self.write.fetch_sub(slice.len(), Ordering::SeqCst);
             None
         }
     }
@@ -1051,7 +1050,6 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
             self.len.fetch_add(1, Ordering::SeqCst);
             Some(write_idx)
         } else {
-            // println!("Failed to push");
             None
         }
     }
@@ -2110,6 +2108,20 @@ mod tests {
             "a full queue should reject more elements"
         );
         assert_eq!(q.len(), 5);
+    }
+
+    // --- a failed push_slice isn't given back, so it never hands a slot out twice ---
+
+    #[test]
+    fn push_slice_failure_keeps_queue_full() {
+        let (mut q, buf) = make_queue_u64(5);
+        assert_eq!(q.push_slice(&[1, 2, 3]), Some(0));
+        assert_eq!(q.push_slice(&[4, 5, 6]), None, "3 + 3 elements don't fit 5");
+        // would fit the two free slots, but the failed push's claim stays
+        assert_eq!(q.push_slice(&[7]), None);
+        assert_eq!(q.push(8), None);
+        assert_eq!(q.len(), 3);
+        assert_eq!(&buf[..3], &[1, 2, 3]);
     }
 
     // --- slice() respects read pointer (clamps to unread region) --------------
