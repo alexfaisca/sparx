@@ -510,7 +510,7 @@ impl<N: super::N, E: super::E, Ix: IndexType> DiGraph<N, E, Ix> {
     pub fn in_neighbours(
         &self,
         node_id: usize,
-    ) -> Result<super::NeighbourIter<N, E, Ix>, Box<dyn std::error::Error>> {
+    ) -> Result<super::NeighbourIter<'_, N, E, Ix>, Box<dyn std::error::Error>> {
         self.transpose()?.neighbours(node_id)
     }
 }

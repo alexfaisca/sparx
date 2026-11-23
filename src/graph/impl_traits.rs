@@ -12,7 +12,7 @@ fn widen_to_ix<Ix: crate::graph::IndexType>(x: usize) -> Ix {
     Ix::new(x)
 }
 
-type IxNeighbours<N, E, Ix> = std::iter::Map<NeighbourIter<N, E, Ix>, fn(usize) -> Ix>;
+type IxNeighbours<'a, N, E, Ix> = std::iter::Map<NeighbourIter<'a, N, E, Ix>, fn(usize) -> Ix>;
 
 impl<
     N: crate::graph::N,
@@ -37,7 +37,7 @@ impl<
     }
 
     type Neigh<'a>
-        = IxNeighbours<N, E, Ix>
+        = IxNeighbours<'a, N, E, Ix>
     where
         Self: 'a;
 
@@ -83,7 +83,7 @@ impl<
     }
 
     type Neigh<'a>
-        = IxNeighbours<N, E, Ix>
+        = IxNeighbours<'a, N, E, Ix>
     where
         Self: 'a;
 

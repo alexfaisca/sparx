@@ -44,6 +44,10 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
   one before, rather than every iteration.
 * Exact betweenness's threads are capped by what's left of the RAM working memory may take
   (`ram_left`), and to one, rather than unbounded, when how much memory is available is unknown.
+* **Breaking:** the iterators over a graph's maps (`NeighbourIter`, `Neighbors`, `WalkNeighbors`,
+  `NodesWithDegree`, `NodeLabels`, `EdgeLabels`, `WeightedNeighbours`, `Edges`, their
+  `Paralelizable`/`Par` and `WithOffset` variants, ...) borrow the graph (a lifetime parameter, `'a`):
+  holding raw pointers into its maps, they could outlive it, and read unmapped memory.
 
 ### Fixed
 

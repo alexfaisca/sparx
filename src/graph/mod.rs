@@ -764,14 +764,14 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
     pub fn neighbours(
         &self,
         node_id: usize,
-    ) -> Result<NeighbourIter<N, E, Ix>, Box<dyn std::error::Error>> {
+    ) -> Result<NeighbourIter<'_, N, E, Ix>, Box<dyn std::error::Error>> {
         if node_id >= self.size() {
             return Err(
                 format!("error {node_id} must be smaller than |V| = {}", self.size()).into(),
             );
         }
 
-        Ok(NeighbourIter::<N, E, Ix>::new(
+        Ok(NeighbourIter::<'_, N, E, Ix>::new(
             self.graph.as_ptr() as *const Ix,
             self.index.as_ptr() as *const Ix,
             node_id,
@@ -987,121 +987,127 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
 
     /// Iterates over the nodes without neighbours: on directed graphs, without arcs out (sinks
     /// included; nodes without arcs in or out are isolated in [`to_undirected`](Self::to_undirected)).
-    pub fn iter_isolated_nodes(&self) -> NodesWithDegree<N, E, Ix> {
+    pub fn iter_isolated_nodes(&self) -> NodesWithDegree<'_, N, E, Ix> {
         NodesWithDegree::new(self.offsets_ptr(), self.size(), 0)
     }
 
-    pub fn paralelizable_iter_isolated_nodes(&self) -> ParalelizableNodesWithDegree<N, E, Ix> {
+    pub fn paralelizable_iter_isolated_nodes(&self) -> ParalelizableNodesWithDegree<'_, N, E, Ix> {
         ParalelizableNodesWithDegree::new(self.offsets_ptr(), self.size(), 0)
     }
 
     #[cfg(feature = "rayon")]
-    pub fn par_iter_isolated_nodes(&self) -> ParNodesWithDegree<N, E, Ix> {
+    pub fn par_iter_isolated_nodes(&self) -> ParNodesWithDegree<'_, N, E, Ix> {
         ParNodesWithDegree::new(self.offsets_ptr(), self.size(), 0)
     }
 
     /// Iterates over the nodes of a given [degree](Self::node_degree) (out-degree, on directed
     /// graphs).
-    pub fn iter_nodes_with_degree(&self, degree: usize) -> NodesWithDegree<N, E, Ix> {
+    pub fn iter_nodes_with_degree(&self, degree: usize) -> NodesWithDegree<'_, N, E, Ix> {
         NodesWithDegree::new(self.offsets_ptr(), self.size(), degree)
     }
 
     pub fn paralelizable_iter_nodes_with_degree(
         &self,
         degree: usize,
-    ) -> ParalelizableNodesWithDegree<N, E, Ix> {
+    ) -> ParalelizableNodesWithDegree<'_, N, E, Ix> {
         ParalelizableNodesWithDegree::new(self.offsets_ptr(), self.size(), degree)
     }
 
     #[cfg(feature = "rayon")]
-    pub fn par_iter_nodes_with_degree(&self, degree: usize) -> ParNodesWithDegree<N, E, Ix> {
+    pub fn par_iter_nodes_with_degree(&self, degree: usize) -> ParNodesWithDegree<'_, N, E, Ix> {
         ParNodesWithDegree::new(self.offsets_ptr(), self.size(), degree)
     }
 
     /// Iterates over the nodes of [degree](Self::node_degree) below a given one (out-degree, on
     /// directed graphs).
-    pub fn iter_nodes_with_degree_lt(&self, degree: usize) -> NodesWithDegreeLT<N, E, Ix> {
+    pub fn iter_nodes_with_degree_lt(&self, degree: usize) -> NodesWithDegreeLT<'_, N, E, Ix> {
         NodesWithDegreeLT::new(self.offsets_ptr(), self.size(), degree)
     }
 
     pub fn paralelizable_iter_nodes_with_degree_lt(
         &self,
         degree: usize,
-    ) -> ParalelizableNodesWithDegreeLT<N, E, Ix> {
+    ) -> ParalelizableNodesWithDegreeLT<'_, N, E, Ix> {
         ParalelizableNodesWithDegreeLT::new(self.offsets_ptr(), self.size(), degree)
     }
 
     #[cfg(feature = "rayon")]
-    pub fn par_iter_nodes_with_degree_lt(&self, degree: usize) -> ParNodesWithDegreeLT<N, E, Ix> {
+    pub fn par_iter_nodes_with_degree_lt(
+        &self,
+        degree: usize,
+    ) -> ParNodesWithDegreeLT<'_, N, E, Ix> {
         ParNodesWithDegreeLT::new(self.offsets_ptr(), self.size(), degree)
     }
 
     /// Iterates over the nodes of [degree](Self::node_degree) at least a given one (out-degree, on
     /// directed graphs).
-    pub fn iter_nodes_with_degree_ge(&self, degree: usize) -> NodesWithDegreeGE<N, E, Ix> {
+    pub fn iter_nodes_with_degree_ge(&self, degree: usize) -> NodesWithDegreeGE<'_, N, E, Ix> {
         NodesWithDegreeGE::new(self.offsets_ptr(), self.size(), degree)
     }
 
     pub fn paralelizable_iter_nodes_with_degree_ge(
         &self,
         degree: usize,
-    ) -> ParalelizableNodesWithDegreeGE<N, E, Ix> {
+    ) -> ParalelizableNodesWithDegreeGE<'_, N, E, Ix> {
         ParalelizableNodesWithDegreeGE::new(self.offsets_ptr(), self.size(), degree)
     }
 
     #[cfg(feature = "rayon")]
-    pub fn par_iter_nodes_with_degree_ge(&self, degree: usize) -> ParNodesWithDegreeGE<N, E, Ix> {
+    pub fn par_iter_nodes_with_degree_ge(
+        &self,
+        degree: usize,
+    ) -> ParNodesWithDegreeGE<'_, N, E, Ix> {
         ParNodesWithDegreeGE::new(self.offsets_ptr(), self.size(), degree)
     }
 
-    pub fn iter_neighbors(&self, idx: usize) -> Neighbors<N, E, Ix> {
+    pub fn iter_neighbors(&self, idx: usize) -> Neighbors<'_, N, E, Ix> {
         Neighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     #[cfg(feature = "iter_with_offset")]
-    pub fn iter_neighbors_with_offset(&self, idx: usize) -> NeighborsWithOffset<N, E, Ix> {
+    pub fn iter_neighbors_with_offset(&self, idx: usize) -> NeighborsWithOffset<'_, N, E, Ix> {
         NeighborsWithOffset::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
-    pub fn paralelizable_iter_neighbors(&self, idx: usize) -> ParalelizableNeighbors<N, E, Ix> {
+    pub fn paralelizable_iter_neighbors(&self, idx: usize) -> ParalelizableNeighbors<'_, N, E, Ix> {
         ParalelizableNeighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     #[cfg(feature = "rayon")]
-    pub fn par_iter_neighbors(&self, idx: usize) -> ParNeighbors<N, E, Ix> {
+    pub fn par_iter_neighbors(&self, idx: usize) -> ParNeighbors<'_, N, E, Ix> {
         ParNeighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
-    pub fn walk_neighbors(&self, idx: usize) -> WalkNeighbors<N, E, Ix> {
+    pub fn walk_neighbors(&self, idx: usize) -> WalkNeighbors<'_, N, E, Ix> {
         WalkNeighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     #[cfg(feature = "iter_with_offset")]
-    pub fn walk_neighbors_with_offset(&self, idx: usize) -> WalkNeighborsWithOffset<N, E, Ix> {
+    pub fn walk_neighbors_with_offset(&self, idx: usize) -> WalkNeighborsWithOffset<'_, N, E, Ix> {
         WalkNeighborsWithOffset::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     /// Returns the given (by id) node's associated label/weight.
     pub fn node_label(&self, node_id: usize) -> N {
         assert!(node_id < self.size());
-        NodeLabels::<N, E, Ix>::read(self.node_labels.as_ptr() as *const N, node_id)
+        NodeLabels::<'_, N, E, Ix>::read(self.node_labels.as_ptr() as *const N, node_id)
     }
 
     /// Returns the given (by flat edge-array position) edge's associated label/weight.
     pub fn edge_label(&self, edge_pos: usize) -> E {
         assert!(edge_pos < self.width());
-        EdgeLabels::<N, E, Ix>::read(self.edge_labels.as_ptr() as *const E, edge_pos)
+        EdgeLabels::<'_, N, E, Ix>::read(self.edge_labels.as_ptr() as *const E, edge_pos)
     }
 
     /// Returns a [`NodeLabels`] iterator over every node's associated label/weight, in node-id
     /// order.
-    pub fn iter_node_labels(&self) -> NodeLabels<N, E, Ix> {
+    pub fn iter_node_labels(&self) -> NodeLabels<'_, N, E, Ix> {
         NodeLabels::new(self.node_labels.as_ptr() as *const N, self.size())
     }
 
     /// Returns an [`EdgeLabels`] iterator over every edge's associated label/weight, in flat
     /// edge-array order.
-    pub fn iter_edge_labels(&self) -> EdgeLabels<N, E, Ix> {
+    pub fn iter_edge_labels(&self) -> EdgeLabels<'_, N, E, Ix> {
         EdgeLabels::new(self.edge_labels.as_ptr() as *const E, self.width())
     }
 
@@ -1110,7 +1116,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
     pub fn weighted_neighbours(
         &self,
         node_id: usize,
-    ) -> Result<WeightedNeighbours<N, E, Ix>, Box<dyn std::error::Error>> {
+    ) -> Result<WeightedNeighbours<'_, N, E, Ix>, Box<dyn std::error::Error>> {
         if node_id >= self.size() {
             return Err(
                 format!("error {node_id} must be smaller than |V| = {}", self.size()).into(),
@@ -1184,7 +1190,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
 
     /// Returns an [`Edges`] iterator over every edge in the graph, as `(source, target, weight)`
     /// triples, in flat edge-array order.
-    pub fn edges(&self) -> Edges<N, E, Ix> {
+    pub fn edges(&self) -> Edges<'_, N, E, Ix> {
         Edges::new(
             self.offsets_ptr(),
             self.neighbours_ptr(),
@@ -1347,8 +1353,18 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Graph<
     }
 }
 
+/// A node's neighbours (see [`GraphMemoryMap::neighbours`]). Like every iterator over a graph's
+/// maps, it borrows the graph, so it can't outlive it:
+///
+/// ```compile_fail
+/// fn neighbours_of_a_dropped_graph(graph: sparx::graph::GraphMemoryMap) -> Vec<usize> {
+///     let neighbours = graph.neighbours(0).unwrap();
+///     drop(graph);
+///     neighbours.collect()
+/// }
+/// ```
 #[derive(Debug, Clone)]
-pub struct NeighbourIter<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct NeighbourIter<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
     edge_ptr: *const Ix,
     _orig_edge_ptr: *const Ix,
     _orig_id_ptr: *const Ix,
@@ -1357,10 +1373,12 @@ pub struct NeighbourIter<N: crate::graph::N, E: crate::graph::E, Ix: crate::grap
     offset: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> NeighbourIter<N, E, Ix> {
+impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
+    NeighbourIter<'_, N, E, Ix>
+{
     fn new(edge_mmap: *const Ix, id_mmap: *const Ix, node_id: usize) -> Self {
         let _orig_edge_ptr = edge_mmap;
         let _orig_id_ptr = id_mmap;
@@ -1374,9 +1392,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighb
             id: node_id,
             count: unsafe { id_ptr.add(1).read_unaligned().index() - offset },
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -1422,7 +1440,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighb
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for NeighbourIter<N, E, Ix>
+    for NeighbourIter<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<usize> {
@@ -1439,7 +1457,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for NeighbourIter<N, E, Ix>
+    for NeighbourIter<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -1466,7 +1484,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for NeighbourIter<N, E, Ix>
+    for NeighbourIter<'_, N, E, Ix>
 {
 }
 
@@ -1579,9 +1597,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> NodeIn
         Self {
             begin,
             end,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -1650,9 +1668,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         Self {
             stop_offset: end_offset,
             offset: Arc::new(AtomicUsize::new(begin_offset)),
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
@@ -1695,9 +1713,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParNod
         Self {
             stop_offset: end_offset,
             offset: begin_offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
@@ -1720,16 +1738,16 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Produc
             Self {
                 stop_offset: mid,
                 offset: self.offset,
-                _phantom1: std::marker::PhantomData::<N>,
-                _phantom2: std::marker::PhantomData::<E>,
-                _phantom3: std::marker::PhantomData::<Ix>,
+                _phantom1: std::marker::PhantomData,
+                _phantom2: std::marker::PhantomData,
+                _phantom3: std::marker::PhantomData,
             },
             Self {
                 stop_offset: self.stop_offset,
                 offset: mid,
-                _phantom1: std::marker::PhantomData::<N>,
-                _phantom2: std::marker::PhantomData::<E>,
-                _phantom3: std::marker::PhantomData::<Ix>,
+                _phantom1: std::marker::PhantomData,
+                _phantom2: std::marker::PhantomData,
+                _phantom3: std::marker::PhantomData,
             },
         )
     }
@@ -1801,9 +1819,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> EdgeIn
         Self {
             begin,
             end,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -1872,9 +1890,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         Self {
             stop_offset: end_offset,
             offset: Arc::new(AtomicUsize::new(begin_offset)),
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
@@ -1917,9 +1935,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParEdg
         Self {
             stop_offset: end_offset,
             offset: begin_offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
@@ -1942,16 +1960,16 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Produc
             Self {
                 stop_offset: mid,
                 offset: self.offset,
-                _phantom1: std::marker::PhantomData::<N>,
-                _phantom2: std::marker::PhantomData::<E>,
-                _phantom3: std::marker::PhantomData::<Ix>,
+                _phantom1: std::marker::PhantomData,
+                _phantom2: std::marker::PhantomData,
+                _phantom3: std::marker::PhantomData,
             },
             Self {
                 stop_offset: self.stop_offset,
                 offset: mid,
-                _phantom1: std::marker::PhantomData::<N>,
-                _phantom2: std::marker::PhantomData::<E>,
-                _phantom3: std::marker::PhantomData::<Ix>,
+                _phantom1: std::marker::PhantomData,
+                _phantom2: std::marker::PhantomData,
+                _phantom3: std::marker::PhantomData,
             },
         )
     }
@@ -2043,9 +2061,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         Self {
             count,
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -2094,19 +2112,20 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactS
 {
 }
 
-pub struct NodesWithDegree<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct NodesWithDegree<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
+{
     off_ptr: *const Ix,
     count: usize,
     offset: usize,
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    NodesWithDegree<N, E, Ix>
+    NodesWithDegree<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let offset = unsafe { off_mmap.read().index() };
@@ -2116,15 +2135,15 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             count: node_count - offset,
             offset,
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for NodesWithDegree<N, E, Ix>
+    for NodesWithDegree<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<usize> {
@@ -2147,7 +2166,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for NodesWithDegree<N, E, Ix>
+    for NodesWithDegree<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2177,19 +2196,24 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
     }
 }
 
-pub struct NodesWithDegreeLT<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct NodesWithDegreeLT<
+    'a,
+    N: crate::graph::N,
+    E: crate::graph::E,
+    Ix: crate::graph::IndexType,
+> {
     off_ptr: *const Ix,
     count: usize,
     offset: usize,
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    NodesWithDegreeLT<N, E, Ix>
+    NodesWithDegreeLT<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let offset = unsafe { off_mmap.read().index() };
@@ -2199,15 +2223,15 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             count: node_count - offset,
             offset,
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for NodesWithDegreeLT<N, E, Ix>
+    for NodesWithDegreeLT<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<usize> {
@@ -2230,7 +2254,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for NodesWithDegreeLT<N, E, Ix>
+    for NodesWithDegreeLT<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2260,19 +2284,24 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
     }
 }
 
-pub struct NodesWithDegreeGE<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct NodesWithDegreeGE<
+    'a,
+    N: crate::graph::N,
+    E: crate::graph::E,
+    Ix: crate::graph::IndexType,
+> {
     off_ptr: *const Ix,
     count: usize,
     offset: usize,
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    NodesWithDegreeGE<N, E, Ix>
+    NodesWithDegreeGE<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let offset = unsafe { off_mmap.read().index() };
@@ -2282,15 +2311,15 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             count: node_count - offset,
             offset,
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for NodesWithDegreeGE<N, E, Ix>
+    for NodesWithDegreeGE<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<usize> {
@@ -2313,7 +2342,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for NodesWithDegreeGE<N, E, Ix>
+    for NodesWithDegreeGE<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2345,6 +2374,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 
 #[derive(Clone)]
 pub struct ParalelizableNodesWithDegreeLT<
+    'a,
     N: crate::graph::N,
     E: crate::graph::E,
     Ix: crate::graph::IndexType,
@@ -2355,12 +2385,12 @@ pub struct ParalelizableNodesWithDegreeLT<
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    ParalelizableNodesWithDegreeLT<N, E, Ix>
+    ParalelizableNodesWithDegreeLT<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
@@ -2371,15 +2401,15 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             stop_offset,
             offset: Arc::new(AtomicUsize::new(offset)),
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for ParalelizableNodesWithDegreeLT<N, E, Ix>
+    for ParalelizableNodesWithDegreeLT<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2408,33 +2438,37 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 
 #[cfg(feature = "rayon")]
 #[derive(Copy, Clone)]
-pub struct ParNodesWithDegreeLT<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-{
+pub struct ParNodesWithDegreeLT<
+    'a,
+    N: crate::graph::N,
+    E: crate::graph::E,
+    Ix: crate::graph::IndexType,
+> {
     off_ptr: *const Ix,
     stop_offset: usize,
     offset: usize,
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
-    for ParNodesWithDegreeLT<N, E, Ix>
+    for ParNodesWithDegreeLT<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
-    for ParNodesWithDegreeLT<N, E, Ix>
+    for ParNodesWithDegreeLT<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    ParNodesWithDegreeLT<N, E, Ix>
+    ParNodesWithDegreeLT<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
@@ -2445,16 +2479,16 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             stop_offset,
             offset,
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> UnindexedProducer
-    for ParNodesWithDegreeLT<N, E, Ix>
+    for ParNodesWithDegreeLT<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2470,18 +2504,18 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
                     stop_offset: mid,
                     offset: self.offset,
                     target_deg: self.target_deg,
-                    _phantom1: std::marker::PhantomData::<N>,
-                    _phantom2: std::marker::PhantomData::<E>,
-                    _phantom3: std::marker::PhantomData::<Ix>,
+                    _phantom1: std::marker::PhantomData,
+                    _phantom2: std::marker::PhantomData,
+                    _phantom3: std::marker::PhantomData,
                 },
                 Some(Self {
                     off_ptr: self.off_ptr,
                     stop_offset: self.stop_offset,
                     offset: mid,
                     target_deg: self.target_deg,
-                    _phantom1: std::marker::PhantomData::<N>,
-                    _phantom2: std::marker::PhantomData::<E>,
-                    _phantom3: std::marker::PhantomData::<Ix>,
+                    _phantom1: std::marker::PhantomData,
+                    _phantom2: std::marker::PhantomData,
+                    _phantom3: std::marker::PhantomData,
                 }),
             )
         }
@@ -2506,7 +2540,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParallelIterator
-    for ParNodesWithDegreeLT<N, E, Ix>
+    for ParNodesWithDegreeLT<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2525,6 +2559,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Parall
 
 #[derive(Clone)]
 pub struct ParalelizableNodesWithDegreeGE<
+    'a,
     N: crate::graph::N,
     E: crate::graph::E,
     Ix: crate::graph::IndexType,
@@ -2535,12 +2570,12 @@ pub struct ParalelizableNodesWithDegreeGE<
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    ParalelizableNodesWithDegreeGE<N, E, Ix>
+    ParalelizableNodesWithDegreeGE<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
@@ -2551,15 +2586,15 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             stop_offset,
             offset: Arc::new(AtomicUsize::new(offset)),
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for ParalelizableNodesWithDegreeGE<N, E, Ix>
+    for ParalelizableNodesWithDegreeGE<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2588,33 +2623,37 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 
 #[cfg(feature = "rayon")]
 #[derive(Copy, Clone)]
-pub struct ParNodesWithDegreeGE<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-{
+pub struct ParNodesWithDegreeGE<
+    'a,
+    N: crate::graph::N,
+    E: crate::graph::E,
+    Ix: crate::graph::IndexType,
+> {
     off_ptr: *const Ix,
     stop_offset: usize,
     offset: usize,
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
-    for ParNodesWithDegreeGE<N, E, Ix>
+    for ParNodesWithDegreeGE<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
-    for ParNodesWithDegreeGE<N, E, Ix>
+    for ParNodesWithDegreeGE<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    ParNodesWithDegreeGE<N, E, Ix>
+    ParNodesWithDegreeGE<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
@@ -2625,16 +2664,16 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             stop_offset,
             offset,
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> UnindexedProducer
-    for ParNodesWithDegreeGE<N, E, Ix>
+    for ParNodesWithDegreeGE<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2650,18 +2689,18 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
                     stop_offset: mid,
                     offset: self.offset,
                     target_deg: self.target_deg,
-                    _phantom1: std::marker::PhantomData::<N>,
-                    _phantom2: std::marker::PhantomData::<E>,
-                    _phantom3: std::marker::PhantomData::<Ix>,
+                    _phantom1: std::marker::PhantomData,
+                    _phantom2: std::marker::PhantomData,
+                    _phantom3: std::marker::PhantomData,
                 },
                 Some(Self {
                     off_ptr: self.off_ptr,
                     stop_offset: self.stop_offset,
                     offset: mid,
                     target_deg: self.target_deg,
-                    _phantom1: std::marker::PhantomData::<N>,
-                    _phantom2: std::marker::PhantomData::<E>,
-                    _phantom3: std::marker::PhantomData::<Ix>,
+                    _phantom1: std::marker::PhantomData,
+                    _phantom2: std::marker::PhantomData,
+                    _phantom3: std::marker::PhantomData,
                 }),
             )
         }
@@ -2686,7 +2725,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParallelIterator
-    for ParNodesWithDegreeGE<N, E, Ix>
+    for ParNodesWithDegreeGE<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2705,6 +2744,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Parall
 
 #[derive(Clone)]
 pub struct ParalelizableNodesWithDegree<
+    'a,
     N: crate::graph::N,
     E: crate::graph::E,
     Ix: crate::graph::IndexType,
@@ -2715,12 +2755,12 @@ pub struct ParalelizableNodesWithDegree<
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    ParalelizableNodesWithDegree<N, E, Ix>
+    ParalelizableNodesWithDegree<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
@@ -2731,15 +2771,15 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             stop_offset,
             offset: Arc::new(AtomicUsize::new(offset)),
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for ParalelizableNodesWithDegree<N, E, Ix>
+    for ParalelizableNodesWithDegree<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2768,32 +2808,37 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 
 #[cfg(feature = "rayon")]
 #[derive(Copy, Clone)]
-pub struct ParNodesWithDegree<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct ParNodesWithDegree<
+    'a,
+    N: crate::graph::N,
+    E: crate::graph::E,
+    Ix: crate::graph::IndexType,
+> {
     off_ptr: *const Ix,
     stop_offset: usize,
     offset: usize,
     target_deg: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
-    for ParNodesWithDegree<N, E, Ix>
+    for ParNodesWithDegree<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
-    for ParNodesWithDegree<N, E, Ix>
+    for ParNodesWithDegree<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    ParNodesWithDegree<N, E, Ix>
+    ParNodesWithDegree<'_, N, E, Ix>
 {
     fn new(off_mmap: *const Ix, node_count: usize, target_deg: usize) -> Self {
         let stop_offset = node_count;
@@ -2804,16 +2849,16 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             stop_offset,
             offset,
             target_deg,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> UnindexedProducer
-    for ParNodesWithDegree<N, E, Ix>
+    for ParNodesWithDegree<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2829,18 +2874,18 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
                     stop_offset: mid,
                     offset: self.offset,
                     target_deg: self.target_deg,
-                    _phantom1: std::marker::PhantomData::<N>,
-                    _phantom2: std::marker::PhantomData::<E>,
-                    _phantom3: std::marker::PhantomData::<Ix>,
+                    _phantom1: std::marker::PhantomData,
+                    _phantom2: std::marker::PhantomData,
+                    _phantom3: std::marker::PhantomData,
                 },
                 Some(Self {
                     off_ptr: self.off_ptr,
                     stop_offset: self.stop_offset,
                     offset: mid,
                     target_deg: self.target_deg,
-                    _phantom1: std::marker::PhantomData::<N>,
-                    _phantom2: std::marker::PhantomData::<E>,
-                    _phantom3: std::marker::PhantomData::<Ix>,
+                    _phantom1: std::marker::PhantomData,
+                    _phantom2: std::marker::PhantomData,
+                    _phantom3: std::marker::PhantomData,
                 }),
             )
         }
@@ -2865,7 +2910,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Uninde
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParallelIterator
-    for ParNodesWithDegree<N, E, Ix>
+    for ParNodesWithDegree<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2885,17 +2930,17 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Parall
     }
 }
 
-pub struct Neighbors<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct Neighbors<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
     neigh_ptr: *const Ix,
     count: usize,
     offset: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighbors<N, E, Ix> {
+impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighbors<'_, N, E, Ix> {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let off_ptr = unsafe { off_mmap.add(node_id) };
         let offset = unsafe { off_ptr.read_unaligned().index() };
@@ -2904,9 +2949,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighb
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
     #[cfg(feature = "rayon")]
@@ -2915,9 +2960,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighb
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
             count: stop_offset - offset,
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -2927,7 +2972,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Neighb
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for Neighbors<N, E, Ix>
+    for Neighbors<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<usize> {
@@ -2940,7 +2985,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for Neighbors<N, E, Ix>
+    for Neighbors<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -2968,6 +3013,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 
 #[derive(Clone)]
 pub struct ParalelizableNeighbors<
+    'a,
     N: crate::graph::N,
     E: crate::graph::E,
     Ix: crate::graph::IndexType,
@@ -2977,12 +3023,12 @@ pub struct ParalelizableNeighbors<
     offset: Arc<AtomicUsize>,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    ParalelizableNeighbors<N, E, Ix>
+    ParalelizableNeighbors<'_, N, E, Ix>
 {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let offset = unsafe { off_mmap.add(node_id).read().index() };
@@ -2992,15 +3038,15 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             neigh_ptr: neigh_mmap,
             stop_offset,
             offset: Arc::new(AtomicUsize::new(offset)),
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for ParalelizableNeighbors<N, E, Ix>
+    for ParalelizableNeighbors<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -3022,24 +3068,24 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 
 #[cfg(feature = "rayon")]
 #[derive(Copy, Clone)]
-pub struct ParNeighbors<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct ParNeighbors<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
     neigh_ptr: *const Ix,
     stop_offset: usize,
     offset: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Send
-    for ParNeighbors<N, E, Ix>
+    for ParNeighbors<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Sync
-    for ParNeighbors<N, E, Ix>
+    for ParNeighbors<'_, N, E, Ix>
 {
 }
 
@@ -3048,13 +3094,15 @@ unsafe impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 // bounds (see its `Iterator` impl above), so this marker impl must not be feature-gated, or
 // `cargo build --tests`/`cargo test` fails to compile on default features (no `rayon`).
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for Neighbors<N, E, Ix>
+    for Neighbors<'_, N, E, Ix>
 {
 }
 
 #[cfg(feature = "rayon")]
 #[allow(dead_code)]
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParNeighbors<N, E, Ix> {
+impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
+    ParNeighbors<'_, N, E, Ix>
+{
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let offset = unsafe { off_mmap.add(node_id).read().index() };
         let stop_offset = unsafe { off_mmap.add(node_id + 1).read().index() };
@@ -3063,19 +3111,19 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParNei
             neigh_ptr: neigh_mmap,
             stop_offset,
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 }
 
 #[cfg(feature = "rayon")]
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Producer
-    for ParNeighbors<N, E, Ix>
+impl<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Producer
+    for ParNeighbors<'a, N, E, Ix>
 {
     type Item = usize;
-    type IntoIter = Neighbors<N, E, Ix>;
+    type IntoIter = Neighbors<'a, N, E, Ix>;
 
     fn into_iter(self) -> Self::IntoIter {
         Neighbors::new_by_offset(self.neigh_ptr, self.offset, self.stop_offset)
@@ -3089,17 +3137,17 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Produc
                 neigh_ptr: self.neigh_ptr,
                 stop_offset: mid,
                 offset: self.offset,
-                _phantom1: std::marker::PhantomData::<N>,
-                _phantom2: std::marker::PhantomData::<E>,
-                _phantom3: std::marker::PhantomData::<Ix>,
+                _phantom1: std::marker::PhantomData,
+                _phantom2: std::marker::PhantomData,
+                _phantom3: std::marker::PhantomData,
             },
             Self {
                 neigh_ptr: self.neigh_ptr,
                 stop_offset: self.stop_offset,
                 offset: mid,
-                _phantom1: std::marker::PhantomData::<N>,
-                _phantom2: std::marker::PhantomData::<E>,
-                _phantom3: std::marker::PhantomData::<Ix>,
+                _phantom1: std::marker::PhantomData,
+                _phantom2: std::marker::PhantomData,
+                _phantom3: std::marker::PhantomData,
             },
         )
     }
@@ -3107,7 +3155,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Produc
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ParallelIterator
-    for ParNeighbors<N, E, Ix>
+    for ParNeighbors<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -3126,7 +3174,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Parall
 
 #[cfg(feature = "rayon")]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> IndexedParallelIterator
-    for ParNeighbors<N, E, Ix>
+    for ParNeighbors<'_, N, E, Ix>
 {
     fn drive<C>(self, consumer: C) -> C::Result
     where
@@ -3147,19 +3195,23 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Indexe
     }
 }
 
-pub struct NeighborsWithOffset<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-{
+pub struct NeighborsWithOffset<
+    'a,
+    N: crate::graph::N,
+    E: crate::graph::E,
+    Ix: crate::graph::IndexType,
+> {
     neigh_ptr: *const Ix,
     count: usize,
     offset: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    NeighborsWithOffset<N, E, Ix>
+    NeighborsWithOffset<'_, N, E, Ix>
 {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let off_ptr = unsafe { off_mmap.add(node_id) };
@@ -3169,9 +3221,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             neigh_ptr: unsafe { neigh_mmap.add(offset) },
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -3181,7 +3233,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for NeighborsWithOffset<N, E, Ix>
+    for NeighborsWithOffset<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<(usize, usize)> {
@@ -3199,7 +3251,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for NeighborsWithOffset<N, E, Ix>
+    for NeighborsWithOffset<'_, N, E, Ix>
 {
     type Item = (usize, usize);
 
@@ -3226,11 +3278,11 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for NeighborsWithOffset<N, E, Ix>
+    for NeighborsWithOffset<'_, N, E, Ix>
 {
 }
 
-pub struct WalkNeighbors<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct WalkNeighbors<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
     neigh_ptr: *const Ix,
     orig_neigh_ptr: *const Ix,
     orig_off_ptr: *const Ix,
@@ -3238,11 +3290,13 @@ pub struct WalkNeighbors<N: crate::graph::N, E: crate::graph::E, Ix: crate::grap
     offset: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> WalkNeighbors<N, E, Ix> {
+impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
+    WalkNeighbors<'_, N, E, Ix>
+{
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let orig_neigh_ptr = neigh_mmap;
         let orig_off_ptr = off_mmap;
@@ -3255,9 +3309,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> WalkNe
             orig_off_ptr,
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -3274,7 +3328,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> WalkNe
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for WalkNeighbors<N, E, Ix>
+    for WalkNeighbors<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<usize> {
@@ -3291,7 +3345,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for WalkNeighbors<N, E, Ix>
+    for WalkNeighbors<'_, N, E, Ix>
 {
     type Item = usize;
 
@@ -3318,11 +3372,12 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for WalkNeighbors<N, E, Ix>
+    for WalkNeighbors<'_, N, E, Ix>
 {
 }
 
 pub struct WalkNeighborsWithOffset<
+    'a,
     N: crate::graph::N,
     E: crate::graph::E,
     Ix: crate::graph::IndexType,
@@ -3334,12 +3389,12 @@ pub struct WalkNeighborsWithOffset<
     offset: usize,
     _phantom1: std::marker::PhantomData<N>,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
 #[allow(dead_code)]
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    WalkNeighborsWithOffset<N, E, Ix>
+    WalkNeighborsWithOffset<'_, N, E, Ix>
 {
     fn new(neigh_mmap: *const Ix, off_mmap: *const Ix, node_id: usize) -> Self {
         let orig_neigh_ptr = neigh_mmap;
@@ -3353,9 +3408,9 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             orig_off_ptr,
             count: unsafe { off_ptr.add(1).read_unaligned().index() - offset },
             offset,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -3372,7 +3427,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for WalkNeighborsWithOffset<N, E, Ix>
+    for WalkNeighborsWithOffset<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<(usize, usize)> {
@@ -3392,7 +3447,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for WalkNeighborsWithOffset<N, E, Ix>
+    for WalkNeighborsWithOffset<'_, N, E, Ix>
 {
     type Item = (usize, usize);
 
@@ -3419,7 +3474,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for WalkNeighborsWithOffset<N, E, Ix>
+    for WalkNeighborsWithOffset<'_, N, E, Ix>
 {
 }
 
@@ -3430,22 +3485,22 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactS
 /// `N::new(0)`, which is the type's only possible value --- since indexing a zero-sized element
 /// past position 0 in the backing mmap is not something `SharedSlice`'s generic ZST handling
 /// supports (see `SharedSlice::from_file`).
-pub struct NodeLabels<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct NodeLabels<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
     ptr: *const N,
     begin: usize,
     end: usize,
     _phantom2: std::marker::PhantomData<E>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> NodeLabels<N, E, Ix> {
+impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> NodeLabels<'_, N, E, Ix> {
     fn new(ptr: *const N, node_count: usize) -> Self {
         Self {
             ptr,
             begin: 0,
             end: node_count,
-            _phantom2: std::marker::PhantomData::<E>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom2: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -3464,7 +3519,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> NodeLa
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for NodeLabels<N, E, Ix>
+    for NodeLabels<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<N> {
@@ -3477,7 +3532,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for NodeLabels<N, E, Ix>
+    for NodeLabels<'_, N, E, Ix>
 {
     type Item = N;
 
@@ -3499,7 +3554,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for NodeLabels<N, E, Ix>
+    for NodeLabels<'_, N, E, Ix>
 {
 }
 
@@ -3507,22 +3562,22 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactS
 /// same order as [`GraphMemoryMap::iter_edge_indices`]/[`GraphMemoryMap::neighbours`]).
 ///
 /// See [`NodeLabels`] for the zero-sized-`E` handling rationale.
-pub struct EdgeLabels<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct EdgeLabels<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
     ptr: *const E,
     begin: usize,
     end: usize,
     _phantom1: std::marker::PhantomData<N>,
-    _phantom3: std::marker::PhantomData<Ix>,
+    _phantom3: std::marker::PhantomData<&'a Ix>,
 }
 
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> EdgeLabels<N, E, Ix> {
+impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> EdgeLabels<'_, N, E, Ix> {
     fn new(ptr: *const E, edge_count: usize) -> Self {
         Self {
             ptr,
             begin: 0,
             end: edge_count,
-            _phantom1: std::marker::PhantomData::<N>,
-            _phantom3: std::marker::PhantomData::<Ix>,
+            _phantom1: std::marker::PhantomData,
+            _phantom3: std::marker::PhantomData,
         }
     }
 
@@ -3541,7 +3596,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> EdgeLa
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for EdgeLabels<N, E, Ix>
+    for EdgeLabels<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<E> {
@@ -3554,7 +3609,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for EdgeLabels<N, E, Ix>
+    for EdgeLabels<'_, N, E, Ix>
 {
     type Item = E;
 
@@ -3576,22 +3631,27 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for EdgeLabels<N, E, Ix>
+    for EdgeLabels<'_, N, E, Ix>
 {
 }
 
 /// Iterator over a single node's neighbours, each paired with its corresponding edge's
 /// label/weight. See [`GraphMemoryMap::weighted_neighbours`].
-pub struct WeightedNeighbours<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct WeightedNeighbours<
+    'a,
+    N: crate::graph::N,
+    E: crate::graph::E,
+    Ix: crate::graph::IndexType,
+> {
     neigh_ptr: *const Ix,
     label_ptr: *const E,
     begin: usize,
     end: usize,
-    _phantom1: std::marker::PhantomData<N>,
+    _phantom1: std::marker::PhantomData<&'a N>,
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
-    WeightedNeighbours<N, E, Ix>
+    WeightedNeighbours<'_, N, E, Ix>
 {
     fn new(neigh_ptr: *const Ix, label_ptr: *const E, begin: usize, end: usize) -> Self {
         Self {
@@ -3599,14 +3659,14 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
             label_ptr,
             begin,
             end,
-            _phantom1: std::marker::PhantomData::<N>,
+            _phantom1: std::marker::PhantomData,
         }
     }
 
     #[inline(always)]
     fn read(neigh_ptr: *const Ix, label_ptr: *const E, pos: usize) -> (usize, E) {
         let v = unsafe { (*neigh_ptr.add(pos)).index() };
-        let w = EdgeLabels::<N, E, Ix>::read(label_ptr, pos);
+        let w = EdgeLabels::<'_, N, E, Ix>::read(label_ptr, pos);
         (v, w)
     }
 
@@ -3616,7 +3676,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> DoubleEndedIterator
-    for WeightedNeighbours<N, E, Ix>
+    for WeightedNeighbours<'_, N, E, Ix>
 {
     #[inline(always)]
     fn next_back(&mut self) -> Option<(usize, E)> {
@@ -3629,7 +3689,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Double
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for WeightedNeighbours<N, E, Ix>
+    for WeightedNeighbours<'_, N, E, Ix>
 {
     type Item = (usize, E);
 
@@ -3651,7 +3711,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for WeightedNeighbours<N, E, Ix>
+    for WeightedNeighbours<'_, N, E, Ix>
 {
 }
 
@@ -3663,7 +3723,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactS
 /// so it intentionally does not implement `DoubleEndedIterator` --- reverse iteration would need
 /// a second, independently-converging node cursor, which isn't worth the added complexity for
 /// this struct's use case (bulk, forward-only edge enumeration).
-pub struct Edges<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
+pub struct Edges<'a, N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> {
     off_ptr: *const Ix,
     neigh_ptr: *const Ix,
     label_ptr: *const E,
@@ -3671,10 +3731,10 @@ pub struct Edges<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::Index
     node_count: usize,
     pos: usize,
     end: usize,
-    _phantom1: std::marker::PhantomData<N>,
+    _phantom1: std::marker::PhantomData<&'a N>,
 }
 
-impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Edges<N, E, Ix> {
+impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Edges<'_, N, E, Ix> {
     fn new(
         off_ptr: *const Ix,
         neigh_ptr: *const Ix,
@@ -3690,7 +3750,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Edges<
             node_count,
             pos: 0,
             end: edge_count,
-            _phantom1: std::marker::PhantomData::<N>,
+            _phantom1: std::marker::PhantomData,
         }
     }
 
@@ -3700,7 +3760,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Edges<
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterator
-    for Edges<N, E, Ix>
+    for Edges<'_, N, E, Ix>
 {
     type Item = (usize, usize, E);
 
@@ -3719,7 +3779,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
         }
         let u = self.node;
         let v = unsafe { (*self.neigh_ptr.add(self.pos)).index() };
-        let w = EdgeLabels::<N, E, Ix>::read(self.label_ptr, self.pos);
+        let w = EdgeLabels::<'_, N, E, Ix>::read(self.label_ptr, self.pos);
         self.pos = self.pos.saturating_add(1);
         Some((u, v, w))
     }
@@ -3732,7 +3792,7 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> Iterat
 }
 
 impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> ExactSizeIterator
-    for Edges<N, E, Ix>
+    for Edges<'_, N, E, Ix>
 {
 }
 
