@@ -1074,30 +1074,48 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType, Dir: D
         ParNodesWithDegreeGE::new(self.offsets_ptr(), self.size(), degree)
     }
 
+    /// Panics unless `idx < size()` (one comparison per iterator: the iterators then read
+    /// without bounds checks).
+    #[inline(always)]
+    #[track_caller]
+    fn assert_node(&self, idx: usize) {
+        assert!(
+            idx < self.size(),
+            "node {idx} doesn't exist: |V| = {}",
+            self.size()
+        );
+    }
+
     pub fn iter_neighbors(&self, idx: usize) -> Neighbors<'_, N, E, Ix> {
+        self.assert_node(idx);
         Neighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     #[cfg(feature = "iter_with_offset")]
     pub fn iter_neighbors_with_offset(&self, idx: usize) -> NeighborsWithOffset<'_, N, E, Ix> {
+        self.assert_node(idx);
         NeighborsWithOffset::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     pub fn paralelizable_iter_neighbors(&self, idx: usize) -> ParalelizableNeighbors<'_, N, E, Ix> {
+        self.assert_node(idx);
         ParalelizableNeighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     #[cfg(feature = "rayon")]
     pub fn par_iter_neighbors(&self, idx: usize) -> ParNeighbors<'_, N, E, Ix> {
+        self.assert_node(idx);
         ParNeighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     pub fn walk_neighbors(&self, idx: usize) -> WalkNeighbors<'_, N, E, Ix> {
+        self.assert_node(idx);
         WalkNeighbors::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
     #[cfg(feature = "iter_with_offset")]
     pub fn walk_neighbors_with_offset(&self, idx: usize) -> WalkNeighborsWithOffset<'_, N, E, Ix> {
+        self.assert_node(idx);
         WalkNeighborsWithOffset::new(self.neighbours_ptr(), self.offsets_ptr(), idx)
     }
 
@@ -4644,6 +4662,14 @@ mod test {
                 );
             }
         }
+    }
+
+    /// The neighbour iterators read without bounds checks, so creating one checks the node.
+    #[test]
+    #[should_panic(expected = "doesn't exist")]
+    fn iter_neighbors_rejects_nodes_past_the_last() {
+        let graph = build_degree_test_graph();
+        let _ = graph.iter_neighbors(graph.size());
     }
 
     /// `into_neighbour` moves the walk to the next neighbour's own row, and is `None` (rather
