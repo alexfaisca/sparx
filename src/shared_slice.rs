@@ -724,9 +724,17 @@ impl<T> SharedSliceMut<T> {
         Ok((Self::new(mmap.as_ptr() as *mut T, len), mmap))
     }
 
+    /// The same memory, viewed as `U`s, if `U` is as large as `T` and the memory is aligned for
+    /// `U` (`None` otherwise).
+    ///
+    /// # Safety
+    ///
+    /// Sizes and alignment are checked, not contents: every element's bytes must be a valid `U`
+    /// (and stay valid `T`s for whoever still uses `self`), and accesses through either view keep
+    /// to the shared slice contract (3, disjoint or atomic writes).
     #[inline(always)]
     pub(crate) unsafe fn cast<U>(&self) -> Option<SharedSliceMut<U>> {
-        if size_of::<T>() != size_of::<U>() {
+        if size_of::<T>() != size_of::<U>() || !self.ptr.cast::<U>().is_aligned() {
             return None;
         }
         Some(SharedSliceMut {
@@ -1948,6 +1956,21 @@ mod tests {
         // different size
         let c: Option<SharedSliceMut<u64>> = unsafe { ss.cast::<u64>() };
         assert!(c.is_none());
+    }
+
+    #[test]
+    fn cast_rejects_memory_misaligned_for_the_target() {
+        // `[u8; 4]`s one byte into a `u32` buffer: as large as `u32`s, but misaligned for them
+        let mut words = [0u32; 3];
+        let bytes: &mut [[u8; 4]] =
+            bytemuck::cast_slice_mut(&mut bytemuck::cast_slice_mut::<u32, u8>(&mut words)[1..9]);
+        let ss = SharedSliceMut::from_slice(bytes);
+        // SAFETY: misaligned for `u32`, so `cast` returns `None`: no view is made
+        assert!(unsafe { ss.cast::<u32>() }.is_none());
+
+        let aligned = SharedSliceMut::from_slice(&mut words[..]);
+        // SAFETY: `u32` to `[u8; 4]`: the same size, alignment 1, any bytes valid
+        assert!(unsafe { aligned.cast::<[u8; 4]>() }.is_some());
     }
 
     // ---------- write_slice ----------
