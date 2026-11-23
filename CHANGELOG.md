@@ -48,6 +48,8 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
   `NodesWithDegree`, `NodeLabels`, `EdgeLabels`, `WeightedNeighbours`, `Edges`, their
   `Paralelizable`/`Par` and `WithOffset` variants, ...) borrow the graph (a lifetime parameter, `'a`):
   holding raw pointers into its maps, they could outlive it, and read unmapped memory.
+* **Breaking:** `WalkNeighbors::into_neighbour` (and `WalkNeighborsWithOffset`'s) returns
+  `Option<Self>`, `None` once no neighbours remain, rather than reading past the node's row.
 * `graph[a..b]` panics unless `a <= b <= width()`, as slices do, rather than reading past the
   neighbours map.
 

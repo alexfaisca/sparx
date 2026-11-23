@@ -3305,11 +3305,18 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         }
     }
 
+    /// Moves the walk to the node the iterator's next neighbour is, starting on its neighbours:
+    /// `None` once no neighbours remain (an exhausted or empty row).
     #[inline(always)]
-    pub fn into_neighbour(self) -> Self {
-        Self::new(self.orig_neigh_ptr, self.orig_off_ptr, unsafe {
-            self.neigh_ptr.read_unaligned().index()
-        })
+    pub fn into_neighbour(self) -> Option<Self> {
+        if self.count == 0 {
+            return None;
+        }
+        // SAFETY: `count > 0` (checked above), so `neigh_ptr` lies within this node's row
+        // (CSR invariant 2); the neighbour read is a node `< size()` (CSR invariant 2), as `new`
+        // requires.
+        let next = unsafe { self.neigh_ptr.read_unaligned().index() };
+        Some(Self::new(self.orig_neigh_ptr, self.orig_off_ptr, next))
     }
 
     pub fn remaining_neighbours(&self) -> usize {
@@ -3404,11 +3411,18 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType>
         }
     }
 
+    /// Moves the walk to the node the iterator's next neighbour is, starting on its neighbours:
+    /// `None` once no neighbours remain (an exhausted or empty row).
     #[inline(always)]
-    pub fn into_neighbour(self) -> Self {
-        Self::new(self.orig_neigh_ptr, self.orig_off_ptr, unsafe {
-            self.neigh_ptr.read_unaligned().index()
-        })
+    pub fn into_neighbour(self) -> Option<Self> {
+        if self.count == 0 {
+            return None;
+        }
+        // SAFETY: `count > 0` (checked above), so `neigh_ptr` lies within this node's row
+        // (CSR invariant 2); the neighbour read is a node `< size()` (CSR invariant 2), as `new`
+        // requires.
+        let next = unsafe { self.neigh_ptr.read_unaligned().index() };
+        Some(Self::new(self.orig_neigh_ptr, self.orig_off_ptr, next))
     }
 
     pub fn remaining_neighbours(&self) -> usize {
@@ -4616,6 +4630,23 @@ mod test {
                 );
             }
         }
+    }
+
+    /// `into_neighbour` moves the walk to the next neighbour's own row, and is `None` (rather
+    /// than a read past the row) once none remain.
+    #[test]
+    fn walk_neighbors_into_neighbour_stops_at_exhausted_rows() {
+        let graph = build_degree_test_graph();
+
+        // node 0 -> {1, 2, 3}: its first neighbour is node 1 -> {2}
+        let walk = graph.walk_neighbors(0).into_neighbour().unwrap();
+        assert_eq!(walk.collect::<Vec<_>>(), vec![2]);
+
+        // node 2 has no neighbours; neither do the last node's after they're consumed
+        assert!(graph.walk_neighbors(2).into_neighbour().is_none());
+        let mut walk = graph.walk_neighbors(5);
+        walk.by_ref().for_each(drop);
+        assert!(walk.into_neighbour().is_none());
     }
 
     /// Cross-checks `iter_neighbors_with_offset`/`walk_neighbors_with_offset` --- which pair each
