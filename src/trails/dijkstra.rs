@@ -75,6 +75,9 @@ struct NodeState<Ix> {
     pos: Ix,
 }
 
+// SAFETY: an `f64`, a `u32` and an index, each valid all zeros (`Ix: ZeroInit`)
+unsafe impl<Ix: crate::shared_slice::ZeroInit> crate::shared_slice::ZeroInit for NodeState<Ix> {}
+
 /// A node of [`DijkstraMemory`]'s heap, and its distance.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -82,6 +85,9 @@ struct HeapEntry<Ix> {
     key: f64,
     node: Ix,
 }
+
+// SAFETY: an `f64` and an index, each valid all zeros (`Ix: ZeroInit`)
+unsafe impl<Ix: crate::shared_slice::ZeroInit> crate::shared_slice::ZeroInit for HeapEntry<Ix> {}
 
 /// The children of a node of the heap.
 const ARITY: usize = 4;

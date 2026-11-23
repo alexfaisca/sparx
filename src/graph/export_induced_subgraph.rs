@@ -37,6 +37,8 @@ mod test {
     #[repr(transparent)]
     struct Weight(usize);
     unsafe impl bytemuck::Zeroable for Weight {}
+    // SAFETY: as for `Zeroable`: a transparent integer, valid all zeros
+    unsafe impl crate::shared_slice::ZeroInit for Weight {}
     unsafe impl bytemuck::Pod for Weight {}
     impl crate::graph::E for Weight {
         fn new(v: usize) -> Self {

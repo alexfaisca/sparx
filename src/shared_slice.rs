@@ -191,6 +191,87 @@ pub fn fits_in_memory(bytes: usize, available: Option<usize>) -> bool {
     available.is_some_and(|available| bytes <= available / 2)
 }
 
+/// Types whose value with every byte zero is valid: what the working memory constructors
+/// ([`SharedSliceMut::working_mem`], [`abst_mem_mut`](SharedSliceMut::abst_mem_mut), ...) hand
+/// out, zeroed (a new file's bytes, or fresh anonymous memory), without writing each element.
+///
+/// # Safety
+///
+/// The all-zero bit pattern must be a valid value of `Self` (like [`bytemuck::Zeroable`]'s
+/// contract): not true of references, `NonNull`, `NonZero*`, `String`, `Vec`, `Box` or `Arc`,
+/// and of enums with no variant whose discriminant is 0, for instance.
+pub unsafe trait ZeroInit {}
+
+macro_rules! zero_init {
+    ($($t:ty),* $(,)?) => {
+        // SAFETY: integers, floats, `bool` (zero is `false`), `()` and the atomics wrapping them
+        // (same representation as the value they wrap) are all valid all zeros.
+        $(unsafe impl ZeroInit for $t {})*
+    };
+}
+
+zero_init!(
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    f32,
+    f64,
+    bool,
+    (),
+    std::sync::atomic::AtomicU8,
+    std::sync::atomic::AtomicU16,
+    std::sync::atomic::AtomicU32,
+    std::sync::atomic::AtomicU64,
+    std::sync::atomic::AtomicUsize,
+    std::sync::atomic::AtomicI8,
+    std::sync::atomic::AtomicI16,
+    std::sync::atomic::AtomicI32,
+    std::sync::atomic::AtomicI64,
+    std::sync::atomic::AtomicIsize,
+    std::sync::atomic::AtomicBool,
+    portable_atomic::AtomicU8,
+    portable_atomic::AtomicU16,
+    portable_atomic::AtomicU32,
+    portable_atomic::AtomicU64,
+    portable_atomic::AtomicU128,
+    portable_atomic::AtomicUsize,
+    portable_atomic::AtomicI8,
+    portable_atomic::AtomicI16,
+    portable_atomic::AtomicI32,
+    portable_atomic::AtomicI64,
+    portable_atomic::AtomicI128,
+    portable_atomic::AtomicIsize,
+    portable_atomic::AtomicBool,
+    portable_atomic::AtomicF32,
+    portable_atomic::AtomicF64,
+);
+
+// SAFETY: an array of all-zero-valid elements is all zeros elementwise (no padding of its own).
+unsafe impl<T: ZeroInit, const L: usize> ZeroInit for [T; L] {}
+
+macro_rules! zero_init_tuple {
+    ($($t:ident),+) => {
+        // SAFETY: a tuple is valid when each field is (zeroed padding bytes are never read).
+        unsafe impl<$($t: ZeroInit),+> ZeroInit for ($($t,)+) {}
+    };
+}
+zero_init_tuple!(A);
+zero_init_tuple!(A, B);
+zero_init_tuple!(A, B, C);
+zero_init_tuple!(A, B, C, D);
+
+// SAFETY: a `MaybeUninit` is valid whatever its bytes, zeros included.
+unsafe impl<T> ZeroInit for std::mem::MaybeUninit<T> {}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct AbstractedProceduralMemory<T> {
@@ -379,8 +460,11 @@ impl<T> AbstractedProceduralMemoryMut<T> {
     }
 
     /// Guarantees file is long enough for the mutable array, but doesn't tuncate it if it's
-    /// longer than what is asked for.
-    pub(crate) fn from_file(file: &File, len: usize) -> Result<Self, Box<dyn std::error::Error>> {
+    /// longer than what is asked for (extending it with zeros: `T: ZeroInit`).
+    pub(crate) fn from_file(file: &File, len: usize) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        T: ZeroInit,
+    {
         let file_len = file.metadata()?.len();
         let mmap_len = (len * size_of::<T>()).max(1) as u64;
         if file_len < mmap_len {
@@ -801,7 +885,10 @@ impl<T> SharedSliceMut<T> {
     /// given back to the system when dropped. `T` must be valid all zeros.
     pub fn abst_mem_anon(
         len: usize,
-    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>> {
+    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>>
+    where
+        T: ZeroInit,
+    {
         // (an anonymous map of 0 bytes is an error: an empty slice maps one)
         let bytes = len
             .checked_mul(size_of::<T>())
@@ -826,7 +913,10 @@ impl<T> SharedSliceMut<T> {
     pub fn working_mem(
         mfn: &str,
         len: usize,
-    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>> {
+    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>>
+    where
+        T: ZeroInit,
+    {
         Self::working_mem_with(mfn, len, memory_policy())
     }
 
@@ -835,7 +925,10 @@ impl<T> SharedSliceMut<T> {
         mfn: &str,
         len: usize,
         policy: MemoryPolicy,
-    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>> {
+    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>>
+    where
+        T: ZeroInit,
+    {
         let bytes = len.saturating_mul(size_of::<T>());
         let mut mem = Self::abst_mem(mfn, len, policy.in_ram(bytes))?;
         mem.file = Some(mfn.to_owned());
@@ -848,7 +941,10 @@ impl<T> SharedSliceMut<T> {
         mfn: &str,
         len: usize,
         in_ram: bool,
-    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>> {
+    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>>
+    where
+        T: ZeroInit,
+    {
         if in_ram {
             Self::abst_mem_anon(len)
         } else {
@@ -861,7 +957,10 @@ impl<T> SharedSliceMut<T> {
         mfn: &str,
         len: usize,
         mmapped: bool,
-    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>> {
+    ) -> Result<AbstractedProceduralMemoryMut<T>, Box<dyn std::error::Error>>
+    where
+        T: ZeroInit,
+    {
         // a new file, rather than the old one truncated: whoever still maps the old one (another
         // instance of the graph, an earlier result) keeps it, intact
         let file = create_new_file(mfn)?;
@@ -879,6 +978,12 @@ impl<T> SharedSliceMut<T> {
 
         if !mmapped {
             vec.reserve_exact(len);
+            // SAFETY: `reserve_exact` allocated room for `len` `T`s; zeroing them initializes
+            // them, as all zeros is a valid `T` (`T: ZeroInit`), before `set_len` exposes them.
+            unsafe {
+                std::ptr::write_bytes(vec.as_mut_ptr(), 0, len);
+                vec.set_len(len);
+            }
         }
 
         let slice: SharedSliceMut<T> = {
@@ -1056,7 +1161,10 @@ impl<T> ScratchMem<T> {
     /// A zeroed array of `len` elements: working memory (see
     /// [`SharedSliceMut::working_mem`]), in RAM or in a new file at `file_name` (in place of any
     /// there).
-    pub(crate) fn new(file_name: String, len: usize) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn new(file_name: String, len: usize) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        T: ZeroInit,
+    {
         let mem = SharedSliceMut::<T>::working_mem(&file_name, len)?;
         Ok(Self {
             mem: ManuallyDrop::new(mem),
@@ -1071,7 +1179,7 @@ impl<T> ScratchMem<T> {
         value: T,
     ) -> Result<Self, Box<dyn std::error::Error>>
     where
-        T: Copy,
+        T: Copy + ZeroInit,
     {
         let mut mem = Self::new(file_name, len)?;
         mem.fill(value);

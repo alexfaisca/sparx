@@ -69,7 +69,7 @@ pub type DefaultIx = usize;
 /// Marked `unsafe` because: the trait must faithfully preserve
 /// and convert index values.
 pub unsafe trait IndexType:
-    Copy + Default + Hash + Ord + Debug + Send + Sync + 'static
+    Copy + Default + Hash + Ord + Debug + Send + Sync + 'static + crate::shared_slice::ZeroInit
 {
     /// Width-matched atomic counterpart (see [`AccumulatorAtomic`]), usable wherever a
     /// lock-free counter the same width as `Self` is needed (e.g. community-detection's
@@ -222,7 +222,14 @@ pub fn edge_index<Ix: IndexType>(index: usize) -> EdgeIndex<Ix> {
 /// [`label!`](crate::label!) declares label types (integer newtypes) with everything required.
 #[allow(dead_code)]
 pub trait N:
-    Copy + std::fmt::Debug + Ord + bytemuck::Pod + bytemuck::Zeroable + Send + Sync
+    Copy
+    + std::fmt::Debug
+    + Ord
+    + bytemuck::Pod
+    + bytemuck::Zeroable
+    + Send
+    + Sync
+    + crate::shared_slice::ZeroInit
 {
     fn new(v: usize) -> Self;
     #[inline]
@@ -262,7 +269,14 @@ pub trait N:
 /// weighted label is [`Weighted`].
 #[allow(dead_code)]
 pub trait E:
-    Copy + std::fmt::Debug + Ord + bytemuck::Pod + bytemuck::Zeroable + Send + Sync
+    Copy
+    + std::fmt::Debug
+    + Ord
+    + bytemuck::Pod
+    + bytemuck::Zeroable
+    + Send
+    + Sync
+    + crate::shared_slice::ZeroInit
 {
     fn new(v: usize) -> Self;
     #[inline]
@@ -4785,6 +4799,8 @@ mod test {
     struct TestWeight(usize);
 
     unsafe impl bytemuck::Zeroable for TestWeight {}
+    // SAFETY: as for `Zeroable`: a transparent integer, valid all zeros
+    unsafe impl crate::shared_slice::ZeroInit for TestWeight {}
     unsafe impl bytemuck::Pod for TestWeight {}
 
     impl crate::graph::E for TestWeight {

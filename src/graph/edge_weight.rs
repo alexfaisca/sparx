@@ -262,6 +262,8 @@ pub struct Weighted<T: EdgeWeight>(pub T);
 // SAFETY: `#[repr(transparent)]` over a `Pod` field
 unsafe impl<T: EdgeWeight> bytemuck::Zeroable for Weighted<T> {}
 unsafe impl<T: EdgeWeight> bytemuck::Pod for Weighted<T> {}
+// SAFETY: as for `Zeroable`: all zeros is a valid `T` (`Pod`), so a valid `Weighted<T>`
+unsafe impl<T: EdgeWeight> crate::shared_slice::ZeroInit for Weighted<T> {}
 
 impl<T: EdgeWeight> PartialEq for Weighted<T> {
     fn eq(&self, other: &Self) -> bool {

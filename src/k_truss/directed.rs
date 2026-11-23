@@ -176,6 +176,9 @@ pub(crate) struct Adjacent<Ix: IndexType> {
     inn: Ix,
 }
 
+// SAFETY: three indices, each valid all zeros (`IndexType: ZeroInit`)
+unsafe impl<Ix: IndexType> crate::shared_slice::ZeroInit for Adjacent<Ix> {}
+
 /// A run of parallel edges: CSR offsets `start..start + len`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Run {

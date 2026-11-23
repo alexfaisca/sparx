@@ -8,6 +8,9 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 pub struct VoidLabel {}
 
+// SAFETY: a field-less struct: nothing to be invalid
+unsafe impl crate::shared_slice::ZeroInit for VoidLabel {}
+
 impl N for VoidLabel {
     fn new(_v: usize) -> Self {
         Self {}
@@ -33,11 +36,17 @@ pub struct NodeLabel {
     label: usize,
 }
 
+// SAFETY: `#[repr(C)]` over a `usize`, valid all zeros
+unsafe impl crate::shared_slice::ZeroInit for NodeLabel {}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Pod, Zeroable)]
 #[repr(C)]
 pub struct EdgeLabel {
     label: usize,
 }
+
+// SAFETY: `#[repr(C)]` over a `usize`, valid all zeros
+unsafe impl crate::shared_slice::ZeroInit for EdgeLabel {}
 
 impl N for NodeLabel {
     fn new(v: usize) -> Self {
@@ -115,6 +124,8 @@ macro_rules! label {
         // pattern is valid, zeroes included, and there's no padding
         unsafe impl $crate::graph::__bytemuck::Zeroable for $name {}
         unsafe impl $crate::graph::__bytemuck::Pod for $name {}
+        // SAFETY: as for `Zeroable` above: all zeros is a valid integer
+        unsafe impl $crate::shared_slice::ZeroInit for $name {}
         const _: () = {
             const fn integer<T: $crate::graph::__bytemuck::Pod + ::core::convert::TryFrom<usize>>() {}
             integer::<$int>();

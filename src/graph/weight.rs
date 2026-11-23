@@ -23,6 +23,7 @@ pub unsafe trait Weight:
     + std::ops::AddAssign
     + Send
     + Sync
+    + crate::shared_slice::ZeroInit
     + 'static
 {
     /// Width-matched atomic counterpart.
@@ -56,7 +57,9 @@ pub unsafe trait Weight:
 ///
 /// Implementors must guarantee `Self` and `Self::Plain` have identical size and alignment (same
 /// requirement as, and mirrored by, [`Weight`]'s own safety section).
-pub unsafe trait WeightAtomic: Default + Send + Sync + 'static {
+pub unsafe trait WeightAtomic:
+    Default + Send + Sync + 'static + crate::shared_slice::ZeroInit
+{
     /// Non-atomic counterpart with identical size/layout as `Self`.
     type Plain: Weight<Atomic = Self>;
     fn new(v: Self::Plain) -> Self;

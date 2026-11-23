@@ -50,6 +50,13 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
   holding raw pointers into its maps, they could outlive it, and read unmapped memory.
 * **Breaking:** `WalkNeighbors::into_neighbour` (and `WalkNeighborsWithOffset`'s) returns
   `Option<Self>`, `None` once no neighbours remain, rather than reading past the node's row.
+* **Breaking:** the working memory constructors (`SharedSliceMut::working_mem`, `abst_mem`,
+  `abst_mem_anon`, `abst_mem_mut`), which hand out zeroed memory, require `T: ZeroInit`, a new
+  unsafe marker trait for types valid all zeros (implemented for integers, floats, `bool`, atomics,
+  arrays and tuples of them, and labels). `IndexType`, `N`, `E`, `Weight` and the count traits
+  require it too: `label!` implements it; a label implementing `N` or `E` by hand
+  needs an `unsafe impl ZeroInit`. `abst_mem_mut(.., false)` zeroes its memory, rather than
+  leaving it uninitialized.
 * `graph[a..b]` panics unless `a <= b <= width()`, as slices do, rather than reading past the
   neighbours map.
 

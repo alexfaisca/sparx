@@ -280,7 +280,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight, Dir: Directe
     }
 
     /// A scratch array of `len` (at least one) elements.
-    fn scratch<T>(
+    fn scratch<T: crate::shared_slice::ZeroInit>(
         &self,
         seq: usize,
         len: usize,

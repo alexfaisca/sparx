@@ -39,12 +39,15 @@ impl<'a> Scratch<'a> {
     }
 
     /// A zeroed array.
-    fn zeroed<T>(&self, len: usize) -> Result<ScratchMem<T>, Box<dyn std::error::Error>> {
+    fn zeroed<T: crate::shared_slice::ZeroInit>(
+        &self,
+        len: usize,
+    ) -> Result<ScratchMem<T>, Box<dyn std::error::Error>> {
         ScratchMem::new(self.file_name()?, len)
     }
 
     /// An array of `value`s.
-    fn filled<T: Copy>(
+    fn filled<T: Copy + crate::shared_slice::ZeroInit>(
         &self,
         len: usize,
         value: T,

@@ -16,7 +16,13 @@ pub trait Precision: Copy + Debug + Send + Sync + 'static {
     /// Base-2 logarithm of the number of registers.
     const EXPONENT: usize;
     /// Register array, one byte per register.
-    type Registers: Copy + Debug + Send + Sync + AsRef<[u8]> + AsMut<[u8]>;
+    type Registers: Copy
+        + Debug
+        + Send
+        + Sync
+        + AsRef<[u8]>
+        + AsMut<[u8]>
+        + crate::shared_slice::ZeroInit;
 
     fn zeroed() -> Self::Registers;
 }
@@ -97,6 +103,9 @@ fn union_sse2(a: &mut [u8], b: &[u8]) -> bool {
 pub struct HyperLogLog<P: Precision> {
     registers: P::Registers,
 }
+
+// SAFETY: `#[repr(transparent)]` over its registers, which are `ZeroInit` (`Precision`.s bound)
+unsafe impl<P: Precision> crate::shared_slice::ZeroInit for HyperLogLog<P> {}
 
 impl<P: Precision> Clone for HyperLogLog<P> {
     #[inline(always)]

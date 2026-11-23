@@ -239,6 +239,9 @@ struct Marks {
     next: Word,
 }
 
+// SAFETY: two `u64` arrays, valid all zeros
+unsafe impl crate::shared_slice::ZeroInit for Marks {}
+
 /// A thread's memory for [`batch_reach`], for every node: its [`Marks`], and which of the batch's
 /// sources have it in their current frontier (bit `i` for source `i`); and the nodes of the
 /// frontiers, and those any source reached (whose marks to clear for the next batch).
@@ -1221,6 +1224,9 @@ struct Slot {
     /// Its weight as a target (`reach`'s, or 1), set when it's reached.
     weight: f64,
 }
+
+// SAFETY: four `f64`s, valid all zeros (padding, from the alignment, is never read)
+unsafe impl crate::shared_slice::ZeroInit for Slot {}
 
 const UNREACHED: Slot = Slot {
     dist: f64::INFINITY,

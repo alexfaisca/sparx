@@ -111,7 +111,9 @@ impl std::error::Error for AccumulatorOverflow {}
 /// [`load_widened`]: AccumulatorAtomic::load_widened
 /// [`increment`]: AccumulatorAtomic::increment
 /// [`checked_store`]: AccumulatorAtomic::checked_store
-pub unsafe trait AccumulatorAtomic: Default + Send + Sync + 'static {
+pub unsafe trait AccumulatorAtomic:
+    Default + Send + Sync + 'static + crate::shared_slice::ZeroInit
+{
     /// Non-atomic counterpart with identical size/layout as `Self`.
     type Plain: Copy + Default + TryFrom<usize> + Send + Sync + 'static;
 

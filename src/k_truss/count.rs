@@ -7,7 +7,9 @@
 use std::fmt::Debug;
 
 /// Integer type of triangle counts and trussness values.
-pub trait TriangleCount: Copy + Default + Ord + Debug + Send + Sync + 'static {
+pub trait TriangleCount:
+    Copy + Default + Ord + Debug + Send + Sync + 'static + crate::shared_slice::ZeroInit
+{
     /// Atomic counterpart, used while counting (and as working memory by the k-truss
     /// decompositions).
     type Atomic: TriangleCounter;
@@ -21,7 +23,9 @@ pub trait TriangleCount: Copy + Default + Ord + Debug + Send + Sync + 'static {
 
 /// Atomic triangle counter (all operations are `Relaxed`). Method names differ from the atomic
 /// types' own so as to never be shadowed by them.
-pub trait TriangleCounter: Default + Debug + Send + Sync + 'static {
+pub trait TriangleCounter:
+    Default + Debug + Send + Sync + 'static + crate::shared_slice::ZeroInit
+{
     fn count(&self) -> usize;
     /// Stores `value`, which must fit the counter.
     fn set_count(&self, value: usize);

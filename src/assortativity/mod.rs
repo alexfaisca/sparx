@@ -142,7 +142,7 @@ fn by_range<T: Send>(
 }
 
 /// An unsigned integer type node values are stored in.
-trait Value: Copy + Default + Send + Sync + 'static {
+trait Value: Copy + Default + Send + Sync + crate::shared_slice::ZeroInit + 'static {
     const MAX: u64;
     fn widen(self) -> u64;
     fn narrow(v: u64) -> Self;
