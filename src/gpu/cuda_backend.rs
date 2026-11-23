@@ -126,6 +126,25 @@ impl CudaBackend {
         Ok(module.load_function(function)?)
     }
 
+    /// Fails unless the device has `bytes` free for `what`: checked before allocating, rather
+    /// than running out partway, or (on Windows, whose driver pages device memory out to RAM
+    /// rather than failing) running many times slower than fitting would.
+    fn ensure_free(&self, bytes: u64, what: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let (free, total) = self.context.mem_get_info()?;
+        if bytes > free as u64 {
+            const MB: u64 = 1 << 20;
+            return Err(format!(
+                "error {what} needs {} MB of GPU memory, but {} MB of the device's {} MB are \
+                 free: run it on the CPU instead",
+                bytes.div_ceil(MB),
+                free as u64 / MB,
+                total as u64 / MB,
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     /// Copies node or edge ids (of any index type) to the device, as `u32`s.
     fn upload_ids<Ix: IndexType>(
         &self,
@@ -197,6 +216,9 @@ impl GpuBackend for CudaBackend {
         g: &GraphMemoryMap<N, E, Ix, Dir>,
     ) -> Result<CudaGraph, Box<dyn std::error::Error>> {
         let (offsets, neighbours) = super::csr(g)?;
+        // (`u32` ids on the device; at least one of each: empty arrays can't be allocated)
+        let ids = offsets.len().max(1) as u64 + neighbours.len().max(1) as u64;
+        self.ensure_free(4 * ids, "the graph")?;
         Ok(CudaGraph {
             nodes: offsets.len() - 1,
             edges: neighbours.len(),
@@ -229,6 +251,9 @@ impl GpuBackend for CudaBackend {
             .into());
         }
         let words = (registers / 4) as u32;
+        // two copies of the counters, a changed flag and two accumulators per node
+        let (node_bytes, counter_bytes) = (nodes.max(1) as u64, counters.len().max(4) as u64);
+        self.ensure_free(2 * counter_bytes + 12 * node_bytes + 4, "HyperBall")?;
         let source = include_str!("hyperball.cu");
         let union_balls = self.function("hyperball.cu", source, &[], "union_balls")?;
         let accumulate = self.function("hyperball.cu", source, &[], "accumulate")?;
@@ -342,6 +367,11 @@ impl GpuBackend for CudaBackend {
         // counts are packed in `C`'s width, little-endian in 32-bit words: the buffer's bytes are
         // those of `counts`
         let count_bytes = std::mem::size_of_val(counts);
+        // `edge_over` (a `u32` per node), the counts and the overflow flag
+        self.ensure_free(
+            4 * nodes.max(1) as u64 + count_bytes.next_multiple_of(4) as u64 + 4,
+            "counting triangles",
+        )?;
         let edge_over = self.upload_ids(edge_over)?;
         let mut device_counts = self
             .stream
@@ -399,5 +429,23 @@ impl GpuBackend for CudaBackend {
             let _ = (graph, x, y);
             Err(without_wgpu("degree assortativity"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The memory guard refuses what the device can't hold, saying how much it has.
+    #[test]
+    fn ensure_free_rejects_more_than_the_device_holds() {
+        let Some(backend) = super::super::test_cuda_backend() else {
+            return;
+        };
+        let (_, total) = backend.context.mem_get_info().unwrap();
+        backend.ensure_free(1, "a byte").unwrap();
+        let error = backend
+            .ensure_free(total as u64 + 1, "everything")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("run it on the CPU"), "{error}");
     }
 }

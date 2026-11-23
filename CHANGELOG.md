@@ -66,6 +66,9 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
   its offsets run from 0 to its edge count (O(1)), rather than reading past a truncated file.
   `GraphMemoryMap::validate` checks the rest (O(|V| + |E|), opt-in): that offsets never decrease
   and every node's neighbours are nodes, sorted.
+* `CudaBackend` checks the device has the memory an algorithm needs before allocating it,
+  failing with how much it needs and has free, rather than running out partway, or, on Windows,
+  whose driver pages device memory out to RAM, running many times slower.
 * A push onto a full `SharedQueueMut` (crate internal) leaves it full: one that failed for
   lack of room no longer hands its slots back, which, with pushes failing concurrently, could
   hand one slot to two pushes.
