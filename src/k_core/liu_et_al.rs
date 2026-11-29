@@ -409,6 +409,7 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
     let next_chunk = AtomicUsize::new(0);
 
     thread::scope(|s| -> Result<(), Box<dyn std::error::Error>> {
+        let mut peelers = Vec::with_capacity(threads);
         for tid in 0..threads {
             let degree = &degree;
             let alive = alive.shared_slice();
@@ -419,76 +420,104 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
             let start = std::cmp::min(tid * thread_load, node_count);
             let end = std::cmp::min(start + thread_load, node_count);
 
-            s.spawn(
-                move |_| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    let mut local_stack: Vec<Ix> = vec![];
-                    let max_len = 256;
-                    // a local search's nodes at most: on graphs whose peeling is one long
-                    // cascade (near-regular ones), unbounded searches had one thread peel most of
-                    // the graph while the others waited; past it, the search's stack goes to the
-                    // next frontier, which all threads share
-                    const LOCAL_BUDGET: usize = 1024;
-                    // nodes for a shared queue, pushed together: one atomic update each batch,
-                    // rather than each node (all threads contending for the queue's counters)
-                    let mut found: Vec<Ix> = vec![];
-                    let mut overflow: Vec<Ix> = vec![];
+            peelers.push(s.spawn(move |_| -> ThreadResult<()> {
+                let mut local_stack: Vec<Ix> = vec![];
+                let max_len = 256;
+                // a local search's nodes at most: on graphs whose peeling is one long
+                // cascade (near-regular ones), unbounded searches had one thread peel most of
+                // the graph while the others waited; past it, the search's stack goes to the
+                // next frontier, which all threads share
+                const LOCAL_BUDGET: usize = 1024;
+                // nodes for a shared queue, pushed together: one atomic update each batch,
+                // rather than each node (all threads contending for the queue's counters)
+                let mut found: Vec<Ix> = vec![];
+                let mut overflow: Vec<Ix> = vec![];
 
-                    while remaining_global.load(Ordering::Relaxed) > 0 {
-                        // (a barrier, the last thread in emptying the frontier)
-                        let pushing = frontier.into_pushing();
-                        // build initial frontier = all vertices with degree <= k that are still active.
-                        for u in start..end {
-                            if alive.get(u).load(Ordering::Relaxed) && degree.get(u).count() <= k {
-                                alive.get(u).store(false, Ordering::Relaxed);
-                                found.push(Ix::new(u));
-                            }
+                while remaining_global.load(Ordering::Relaxed) > 0 {
+                    // (a barrier, the last thread in emptying the frontier)
+                    let pushing = frontier.into_pushing()?;
+                    // build initial frontier = all vertices with degree <= k that are still active.
+                    for u in start..end {
+                        if alive.get(u).load(Ordering::Relaxed) && degree.get(u).count() <= k {
+                            alive.get(u).store(false, Ordering::Relaxed);
+                            found.push(Ix::new(u));
                         }
-                        if !found.is_empty() {
-                            let _ = pushing.push_slice(&found);
-                            found.clear();
+                    }
+                    if !found.is_empty() {
+                        let _ = pushing.push_slice(&found);
+                        found.clear();
+                    }
+                    if tid == 0 {
+                        next_chunk.store(0, Ordering::Relaxed);
+                    }
+
+                    frontier = pushing.into_popping()?;
+
+                    if frontier.is_empty() {
+                        // past the largest degree, which fits a `Cx`, all are peeled
+                        if k == Cx::MAX {
+                            return Err(format!("error overflow when adding to k ({k} + 1)").into());
                         }
+                        k += 1;
+                        continue;
+                    }
+
+                    // process subrounds for current k: peel all vertices with degree k.
+                    while !frontier.is_empty() {
                         if tid == 0 {
-                            next_chunk.store(0, Ordering::Relaxed);
+                            remaining_global.fetch_sub(frontier.len(), Ordering::Relaxed);
                         }
+                        let len = frontier.len();
+                        let chunk = (len / (threads * 8)).clamp(64, 4096);
+                        // the nodes peeled through local stacks
+                        let mut peeled = 0usize;
 
-                        frontier = pushing.into_popping();
-
-                        if frontier.is_empty() {
-                            // past the largest degree, which fits a `Cx`, all are peeled
-                            if k == Cx::MAX {
-                                return Err(
-                                    format!("error overflow when adding to k ({k} + 1)").into()
-                                );
+                        loop {
+                            let begin = next_chunk.fetch_add(chunk, Ordering::Relaxed);
+                            if begin >= len {
+                                break;
                             }
-                            k += 1;
-                            continue;
-                        }
+                            let Some(nodes) = frontier.slice(begin, (begin + chunk).min(len))
+                            else {
+                                break;
+                            };
+                            for u in nodes.iter() {
+                                // set coreness and decrement neighbour degrees
+                                let u = u.index();
+                                *coreness.get_mut(u) = Cx::from_usize(k);
 
-                        // process subrounds for current k: peel all vertices with degree k.
-                        while !frontier.is_empty() {
-                            if tid == 0 {
-                                remaining_global.fetch_sub(frontier.len(), Ordering::Relaxed);
-                            }
-                            let len = frontier.len();
-                            let chunk = (len / (threads * 8)).clamp(64, 4096);
-                            // the nodes peeled through local stacks
-                            let mut peeled = 0usize;
-
-                            loop {
-                                let begin = next_chunk.fetch_add(chunk, Ordering::Relaxed);
-                                if begin >= len {
-                                    break;
+                                // for each neighbor v of u:
+                                for idx in index_ptr.get(u).index()..index_ptr.get(u + 1).index() {
+                                    let v = neighbour_ptr.get(idx).index();
+                                    if let Some(old) = degree.get(v).decrement_above(k)
+                                        && old == k + 1
+                                    {
+                                        let life = alive.get(v).swap(false, Ordering::Relaxed);
+                                        if life {
+                                            if local_stack.len() < max_len {
+                                                local_stack.push(Ix::new(v));
+                                            } else {
+                                                overflow.push(Ix::new(v));
+                                            }
+                                        }
+                                    }
                                 }
-                                let Some(nodes) = frontier.slice(begin, (begin + chunk).min(len))
-                                else {
-                                    break;
-                                };
-                                for u in nodes.iter() {
+
+                                // process local stack
+                                let mut budget = LOCAL_BUDGET;
+                                while let Some(u) = local_stack.pop() {
+                                    if budget == 0 {
+                                        // (popped, still to peel: with the rest)
+                                        overflow.push(u);
+                                        overflow.append(&mut local_stack);
+                                        break;
+                                    }
+                                    budget -= 1;
                                     // set coreness and decrement neighbour degrees
+                                    peeled += 1;
                                     let u = u.index();
                                     *coreness.get_mut(u) = Cx::from_usize(k);
 
-                                    // for each neighbor v of u:
                                     for idx in
                                         index_ptr.get(u).index()..index_ptr.get(u + 1).index()
                                     {
@@ -506,70 +535,37 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
                                             }
                                         }
                                     }
-
-                                    // process local stack
-                                    let mut budget = LOCAL_BUDGET;
-                                    while let Some(u) = local_stack.pop() {
-                                        if budget == 0 {
-                                            // (popped, still to peel: with the rest)
-                                            overflow.push(u);
-                                            overflow.append(&mut local_stack);
-                                            break;
-                                        }
-                                        budget -= 1;
-                                        // set coreness and decrement neighbour degrees
-                                        peeled += 1;
-                                        let u = u.index();
-                                        *coreness.get_mut(u) = Cx::from_usize(k);
-
-                                        for idx in
-                                            index_ptr.get(u).index()..index_ptr.get(u + 1).index()
-                                        {
-                                            let v = neighbour_ptr.get(idx).index();
-                                            if let Some(old) = degree.get(v).decrement_above(k)
-                                                && old == k + 1
-                                            {
-                                                let life =
-                                                    alive.get(v).swap(false, Ordering::Relaxed);
-                                                if life {
-                                                    if local_stack.len() < max_len {
-                                                        local_stack.push(Ix::new(v));
-                                                    } else {
-                                                        overflow.push(Ix::new(v));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
-                            if !overflow.is_empty() {
-                                let _ = swap.push_slice(&overflow);
-                                overflow.clear();
-                            }
-                            if peeled > 0 {
-                                remaining_global.fetch_sub(peeled, Ordering::Relaxed);
-                            }
+                        }
+                        if !overflow.is_empty() {
+                            let _ = swap.push_slice(&overflow);
+                            overflow.clear();
+                        }
+                        if peeled > 0 {
+                            remaining_global.fetch_sub(peeled, Ordering::Relaxed);
+                        }
 
-                            // every thread done peeling the frontier and pushing the next one (a
-                            // barrier), the next becomes the frontier
-                            let next = swap.into_popping();
-                            if tid == 0 {
-                                next_chunk.store(0, Ordering::Relaxed);
-                            }
-                            // (a barrier, the last thread in emptying the old frontier)
-                            swap = frontier.into_pushing();
-                            frontier = next;
+                        // every thread done peeling the frontier and pushing the next one (a
+                        // barrier), the next becomes the frontier
+                        let next = swap.into_popping()?;
+                        if tid == 0 {
+                            next_chunk.store(0, Ordering::Relaxed);
                         }
-                        if k == Cx::MAX && remaining_global.load(Ordering::Relaxed) > 0 {
-                            return Err(format!("error overflow when adding to k ({k} + 1)").into());
-                        }
-                        k += 1;
+                        // (a barrier, the last thread in emptying the old frontier)
+                        swap = frontier.into_pushing()?;
+                        frontier = next;
                     }
-                    Ok(())
-                },
-            );
+                    if k == Cx::MAX && remaining_global.load(Ordering::Relaxed) > 0 {
+                        return Err(format!("error overflow when adding to k ({k} + 1)").into());
+                    }
+                    k += 1;
+                }
+                Ok(())
+            }));
         }
+        // (a thread's error, rather than the others' it stopped)
+        join_all(peelers).map_err(|e| -> Box<dyn std::error::Error> { e })?;
         Ok(())
     })
     .map_err(|e| -> Box<dyn std::error::Error> { format!("{:?}", e).into() })??;

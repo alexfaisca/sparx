@@ -400,6 +400,9 @@ struct PhasedQueue<T> {
 /// the queue's barrier counts the handles made.
 pub(crate) struct Pushing<T> {
     q: Arc<PhasedQueue<T>>,
+    /// Whether dropping it aborts the queue's barrier: but when it's changing phase (see
+    /// [`Aborted`]). Never read by pushes.
+    armed: bool,
 }
 
 /// A thread's handle on a shared [`SharedQueueMut`] in its pop phase: no thread pushes to it
@@ -407,42 +410,173 @@ pub(crate) struct Pushing<T> {
 /// empties it). Not `Clone`: the queue's barrier counts the handles made.
 pub(crate) struct Popping<T> {
     q: Arc<PhasedQueue<T>>,
+    /// As [`Pushing`]'s. Never read by pops.
+    armed: bool,
+}
+
+// A thread's handle dropped other than by changing phase (it stopped, early or not): the others
+// mustn't wait for it at the queue's barrier.
+impl<T> Drop for Pushing<T> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.q.barrier.abort();
+        }
+    }
+}
+
+impl<T> Drop for Popping<T> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.q.barrier.abort();
+        }
+    }
 }
 
 /// A barrier of `parties` threads (sleeping, as [`std::sync::Barrier`]), whose last thread in
-/// runs a closure before any is let out.
+/// runs a closure before any is let out, and which a thread stopping early aborts (see
+/// [`Aborted`]) rather than leave the others waiting for it forever.
 struct PhaseBarrier {
     parties: usize,
-    /// Threads waiting, and the generation they wait in.
-    state: std::sync::Mutex<(usize, usize)>,
+    state: std::sync::Mutex<BarrierState>,
     all_in: std::sync::Condvar,
 }
+
+struct BarrierState {
+    /// Threads waiting, and the generation they wait in.
+    waiting: usize,
+    generation: usize,
+    aborted: bool,
+}
+
+/// A barrier's wait failed: one of the threads sharing it stopped early (an error of its own, or
+/// a panic), and won't come. The others are let out, to stop too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Aborted;
+
+impl std::fmt::Display for Aborted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "error another thread stopped early")
+    }
+}
+
+impl std::error::Error for Aborted {}
+
+/// Joins threads sharing barriers (see [`Aborted`]): their results, or the error of the one that
+/// stopped early (an error, or a panic), rather than an [`Aborted`] of the others it stopped.
+pub(crate) fn join_all<T>(
+    handles: Vec<crossbeam::thread::ScopedJoinHandle<'_, ThreadResult<T>>>,
+) -> ThreadResult<Vec<T>> {
+    let mut results = Vec::with_capacity(handles.len());
+    let mut aborted = None;
+    let mut error = None;
+    for handle in handles {
+        match handle.join() {
+            Ok(Ok(r)) => results.push(r),
+            Ok(Err(e)) if e.is::<Aborted>() => aborted = aborted.or(Some(e)),
+            Ok(Err(e)) => error = error.or(Some(e)),
+            Err(panic) => {
+                let message = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "a panic".to_string());
+                error = error.or(Some(format!("error a thread panicked: {message}").into()));
+            }
+        }
+    }
+    match error.or(aborted) {
+        Some(e) => Err(e),
+        None => Ok(results),
+    }
+}
+
+/// A worker thread's result.
+pub(crate) type ThreadResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 impl PhaseBarrier {
     fn new(parties: usize) -> Self {
         Self {
             parties,
-            state: std::sync::Mutex::new((0, 0)),
+            state: std::sync::Mutex::new(BarrierState {
+                waiting: 0,
+                generation: 0,
+                aborted: false,
+            }),
             all_in: std::sync::Condvar::new(),
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, BarrierState> {
+        // (a thread panicking under the lock poisons it; the state is still consistent)
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Waits for all `parties` threads, the last one in running `last` first. Everything each
     /// thread did before waiting happens before what any does after (the mutex orders them).
-    fn wait(&self, last: impl FnOnce()) {
-        // (a thread panicking under the lock poisons it; the counts are still consistent)
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let generation = state.1;
-        state.0 += 1;
-        if state.0 == self.parties {
+    /// [`Aborted`] if a thread [`abort`](Self::abort)s it before all are in (`last` isn't run).
+    fn wait(&self, last: impl FnOnce()) -> Result<(), Aborted> {
+        let mut state = self.lock();
+        if state.aborted {
+            return Err(Aborted);
+        }
+        let generation = state.generation;
+        state.waiting += 1;
+        if state.waiting == self.parties {
             last();
-            *state = (0, generation.wrapping_add(1));
+            state.waiting = 0;
+            state.generation = generation.wrapping_add(1);
             self.all_in.notify_all();
-        } else {
-            while state.1 == generation {
-                state = self.all_in.wait(state).unwrap_or_else(|e| e.into_inner());
+            return Ok(());
+        }
+        loop {
+            state = self.all_in.wait(state).unwrap_or_else(|e| e.into_inner());
+            if state.generation != generation {
+                return Ok(());
+            }
+            if state.aborted {
+                return Err(Aborted);
             }
         }
+    }
+
+    /// One of the threads won't wait again: lets every thread waiting out, and every later wait,
+    /// with [`Aborted`].
+    #[cold]
+    #[inline(never)]
+    fn abort(&self) {
+        self.lock().aborted = true;
+        self.all_in.notify_all();
+    }
+}
+
+/// A thread's handle on a barrier shared by a fixed number of threads, each holding one: like
+/// [`std::sync::Barrier`], but dropping a handle (a thread stopping, early or not) aborts it, so
+/// that threads waiting for one that stopped early get [`Aborted`] rather than wait forever. Not
+/// `Clone`: the barrier counts the handles made.
+pub(crate) struct BarrierHandle {
+    barrier: Arc<PhaseBarrier>,
+}
+
+impl BarrierHandle {
+    /// A barrier of `threads` threads: a handle for each.
+    pub(crate) fn new(threads: usize) -> Vec<Self> {
+        let barrier = Arc::new(PhaseBarrier::new(threads.max(1)));
+        (0..threads.max(1))
+            .map(|_| Self {
+                barrier: barrier.clone(),
+            })
+            .collect()
+    }
+
+    /// Waits for every thread's handle ([`Aborted`] if one was dropped instead).
+    pub(crate) fn wait(&self) -> Result<(), Aborted> {
+        self.barrier.wait(|| {})
+    }
+}
+
+impl Drop for BarrierHandle {
+    fn drop(&mut self) {
+        self.barrier.abort();
     }
 }
 
@@ -1349,15 +1483,24 @@ impl<T: Copy> SharedQueueMut<T> {
             barrier: PhaseBarrier::new(threads.max(1)),
         });
         (0..threads.max(1))
-            .map(|_| Pushing { q: q.clone() })
+            .map(|_| Pushing {
+                q: q.clone(),
+                armed: true,
+            })
             .collect()
     }
 
     /// The queue, shared by `threads` threads (each taking one of the handles), in its pop phase.
     pub(crate) fn popping(self, threads: usize) -> Vec<Popping<T>> {
-        self.pushing(threads)
-            .into_iter()
-            .map(|p| Popping { q: p.q })
+        let q = Arc::new(PhasedQueue {
+            core: self.core,
+            barrier: PhaseBarrier::new(threads.max(1)),
+        });
+        (0..threads.max(1))
+            .map(|_| Popping {
+                q: q.clone(),
+                armed: true,
+            })
             .collect()
     }
 }
@@ -1380,10 +1523,13 @@ impl<T: Copy> Pushing<T> {
     }
 
     /// Ends this thread's pushes: waits for every handle's (as a barrier of all the threads
-    /// sharing the queue), then pops.
-    pub(crate) fn into_popping(self) -> Popping<T> {
-        self.q.barrier.wait(|| {});
-        Popping { q: self.q }
+    /// sharing the queue), then pops. [`Aborted`] if a thread dropped its handle instead.
+    pub(crate) fn into_popping(mut self) -> Result<Popping<T>, Aborted> {
+        self.armed = false;
+        let q = Arc::clone(&self.q);
+        drop(self);
+        q.barrier.wait(|| {})?;
+        Ok(Popping { q, armed: true })
     }
 }
 
@@ -1424,10 +1570,14 @@ impl<T: Copy> Popping<T> {
     }
 
     /// Ends this thread's pops: waits for every handle's (as a barrier of all the threads sharing
-    /// the queue), the last one in emptying the queue, then pushes.
-    pub(crate) fn into_pushing(self) -> Pushing<T> {
-        self.q.barrier.wait(|| self.q.core.clear());
-        Pushing { q: self.q }
+    /// the queue), the last one in emptying the queue, then pushes. [`Aborted`] if a thread
+    /// dropped its handle instead.
+    pub(crate) fn into_pushing(mut self) -> Result<Pushing<T>, Aborted> {
+        self.armed = false;
+        let q = Arc::clone(&self.q);
+        drop(self);
+        q.barrier.wait(|| q.core.clear())?;
+        Ok(Pushing { q, armed: true })
     }
 }
 
@@ -2490,7 +2640,7 @@ mod tests {
                                 pushing.push(v).expect("fits");
                             }
                             pushing.push_slice(slice).expect("fits");
-                            let popping = pushing.into_popping();
+                            let popping = pushing.into_popping().unwrap();
                             // every thread's pushes are in, none lost
                             assert_eq!(popping.len(), threads * per_thread);
                             while let Some(chunk) = popping.pop_chunk(7) {
@@ -2500,7 +2650,7 @@ mod tests {
                                 popped.push(v);
                             }
                             // emptied by the last thread in, before any pushes again
-                            pushing = popping.into_pushing();
+                            pushing = popping.into_pushing().unwrap();
                         }
                         popped
                     })
@@ -2527,8 +2677,113 @@ mod tests {
         let popping = handles.pop().unwrap();
         assert_eq!(popping.slice(0, 4), Some(&[5][..]));
         assert_eq!(popping.pop(), Some(5));
-        let pushing = popping.into_pushing();
+        let pushing = popping.into_pushing().unwrap();
         assert_eq!(pushing.push(6), Some(0), "emptied");
+    }
+
+    // --- a thread stopping early lets the others out, rather than leave them waiting ---------
+
+    /// Runs `f` on a thread of its own: its result, or a failure if it takes 10 s (a hang).
+    fn within_10s<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("threads waiting for one that stopped early hung")
+    }
+
+    /// One thread of four fails mid-run, the others already waiting for it at the queue's
+    /// barrier (or about to): they get `Aborted`, and the failure is the error reported.
+    #[test]
+    fn a_thread_failing_aborts_the_queue_barrier() {
+        let result = within_10s(|| {
+            let threads = 4;
+            let mut buf = vec![0u64; 64];
+            let q = SharedQueueMut::from_shared_slice(SharedSliceMut::from_slice(&mut buf));
+            let handles = q.pushing(threads);
+            crossbeam::thread::scope(|s| {
+                let workers: Vec<_> = handles
+                    .into_iter()
+                    .enumerate()
+                    .map(|(t, pushing)| {
+                        s.spawn(move |_| -> ThreadResult<()> {
+                            pushing.push(t as u64);
+                            if t == 2 {
+                                // (the others wait for it meanwhile)
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                return Err("error thread 2 failed".into());
+                            }
+                            let popping = pushing.into_popping()?;
+                            popping.into_pushing()?;
+                            Ok(())
+                        })
+                    })
+                    .collect();
+                // each of the others got `Aborted` rather than hang
+                join_all(workers).map_err(|e| e.to_string())
+            })
+            .unwrap()
+        });
+        assert_eq!(result, Err("error thread 2 failed".to_string()));
+    }
+
+    /// A thread panicking between plain barrier waits (its handle dropped as it unwinds): the
+    /// others get `Aborted`, and the panic is the error reported.
+    #[test]
+    fn a_thread_panicking_aborts_the_barrier() {
+        let result = within_10s(|| {
+            let threads = 3;
+            let barriers = BarrierHandle::new(threads);
+            crossbeam::thread::scope(|s| {
+                let workers: Vec<_> = barriers
+                    .into_iter()
+                    .enumerate()
+                    .map(|(t, barrier)| {
+                        s.spawn(move |_| -> ThreadResult<usize> {
+                            barrier.wait()?;
+                            if t == 0 {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                panic!("thread 0 broke");
+                            }
+                            barrier.wait()?;
+                            Ok(t)
+                        })
+                    })
+                    .collect();
+                join_all(workers).map_err(|e| e.to_string())
+            })
+            .unwrap()
+        });
+        let error = result.expect_err("a thread panicked");
+        assert!(error.contains("thread 0 broke"), "{error}");
+    }
+
+    /// Threads finishing normally, dropping their handles past their last wait, don't abort
+    /// anything: every wait before it completes.
+    #[test]
+    fn barriers_complete_when_no_thread_stops_early() {
+        let result = within_10s(|| {
+            let threads = 5;
+            let barriers = BarrierHandle::new(threads);
+            crossbeam::thread::scope(|s| {
+                let workers: Vec<_> = barriers
+                    .into_iter()
+                    .enumerate()
+                    .map(|(t, barrier)| {
+                        s.spawn(move |_| -> ThreadResult<usize> {
+                            for _ in 0..100 {
+                                barrier.wait()?;
+                            }
+                            Ok(t)
+                        })
+                    })
+                    .collect();
+                join_all(workers).map_err(|e| e.to_string())
+            })
+            .unwrap()
+        });
+        assert_eq!(result, Ok(vec![0, 1, 2, 3, 4]));
     }
 
     // --- pop from empty returns None -----------------------------------------

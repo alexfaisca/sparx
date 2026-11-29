@@ -6,7 +6,7 @@ use crossbeam::thread;
 use portable_atomic::{AtomicUsize, Ordering};
 use std::mem::ManuallyDrop;
 use std::path::Path;
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
 
 use super::count::{TriangleCount, TriangleCounter};
 use super::directed::{
@@ -357,8 +357,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
         // Shared arrays
         let (curr, next, processed, in_curr, in_next) = proc_mem;
 
-        // Thread syncronization
-        let synchronize = Arc::new(Barrier::new(threads));
+        // Thread synchronization (a thread stopping early lets the others out: see `Aborted`)
+        let mut barriers = BarrierHandle::new(threads).into_iter();
 
         thread::scope(|scope| {
             for tid in 0..threads {
@@ -402,7 +402,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
             .pushing(threads)
             .into_iter();
 
-        thread::scope(|scope| {
+        thread::scope(|scope| -> ThreadResult<()> {
             let mut res = Vec::new();
             for tid in 0..threads {
                 let mut todo = edge_count;
@@ -416,7 +416,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                 let mut trussness = self.k_trusses.shared_slice();
 
                 let total_duds = Arc::clone(&total_duds);
-                let synchronize = Arc::clone(&synchronize);
+                let synchronize = barriers.next().expect("a handle per thread");
 
                 let begin = std::cmp::min(tid * edge_load, edge_count);
                 let end = std::cmp::min(begin + edge_load, edge_count);
@@ -441,7 +441,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                         total_duds.fetch_add(i, Ordering::SeqCst);
                         i = 0;
 
-                        synchronize.wait();
+                        synchronize.wait()?;
 
                         todo = match todo.overflowing_sub(total_duds.load(Ordering::Relaxed)) {
                             (r, false) => r,
@@ -494,7 +494,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                                 i = 0;
                             }
                             // (a barrier: every thread's pushes done)
-                            let mut popping = curr.into_popping();
+                            let mut popping = curr.into_popping()?;
 
                             while !popping.is_empty() {
                                 todo = match todo.overflowing_sub(popping.len()) {
@@ -512,7 +512,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                                         "error reading curr in pkt".into()
                                     },
                                 )?;
-                                synchronize.wait();
+                                synchronize.wait()?;
 
                                 // ProcessSubLevel
                                 let thread_load = popping.len().div_ceil(threads);
@@ -560,7 +560,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                                 // is done with them: until then, triangles between them must still be
                                 // seen (and counted once, by the `in_curr` tie-break above). (A
                                 // barrier: every thread's pushes to the next sub-level done.)
-                                let next_popping = next.into_popping();
+                                let next_popping = next.into_popping()?;
 
                                 if res.len() <= l {
                                     res.resize(l + 1, 0);
@@ -574,19 +574,19 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
 
                                 // (a barrier, the last thread in emptying this sub-level's queue,
                                 // which takes the next one's pushes)
-                                next = popping.into_pushing();
+                                next = popping.into_pushing()?;
                                 popping = next_popping;
                                 in_next = std::mem::replace(&mut in_curr, in_next);
 
-                                synchronize.wait();
-                                synchronize.wait();
+                                synchronize.wait()?;
+                                synchronize.wait()?;
                             }
                             l += 1;
                             // (a barrier: the next level pushes to the emptied queue)
-                            curr = popping.into_pushing();
+                            curr = popping.into_pushing()?;
                         }
 
-                        synchronize.wait();
+                        synchronize.wait()?;
 
                         // by definition any non-trivial subgraph is at least a 2-truss: other
                         // values go up from there (supports were checked to fit `Tx - 2`).
@@ -597,10 +597,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                     },
                 ));
             }
-            let joined_res: Vec<Vec<usize>> = res
-                .into_iter()
-                .map(|v| v.join().expect("error thread panicked").expect("error"))
-                .collect();
+            // (a thread's error, rather than the others' it stopped)
+            let joined_res: Vec<Vec<usize>> = join_all(res)?;
             let env_verbose_val =
                 std::env::var("BRUIJNX_VERBOSE").unwrap_or_else(|_| "0".to_string());
             let verbose: bool = env_verbose_val == "1";
@@ -615,8 +613,10 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                 }
                 println!("k-trussness {:?}", r);
             }
+            Ok(())
         })
-        .map_err(|e| -> Box<dyn std::error::Error> { format!("{:?}", e).into() })?;
+        .map_err(|e| -> Box<dyn std::error::Error> { format!("{:?}", e).into() })?
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
 
         // cleanup cache (curr, next, processed, in_curr and in_next)
         self.g.remove_tmp_files(cache_file(self.directed), 0..5)?;

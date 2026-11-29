@@ -124,6 +124,10 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
   `DirectedClusteringCoefficient` counts them, unlike `ClusteringCoefficient`.
 * The benchmarking CLI reports the crate's version (was a fixed `0.1`), and its help describes
   `-f`'s input formats and `-e` correctly.
+* Liu et al.'s k-cores returned `Ok` when one of its threads failed (its error was dropped), and
+  PKT's k-trusses panicked; both return the error. A thread stopping early (an error, or a panic)
+  no longer leaves the others waiting for it forever at their next barrier: they stop too, and
+  the first thread's error is the one returned.
 * Documentation: the Python type stubs only accept `direction="both"` on `Graph.label_propagation`
   (as the bindings); the README's Python example called `Graph.k_truss(kind=...)`, a `DiGraph`'s;
   the README's testing section claimed more coverage than the tests have; the shortest paths
