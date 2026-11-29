@@ -20,7 +20,8 @@
 //! 3. k-means (k-means++, then Lloyd's) clusters a uniform sample of the nodes, and every node
 //!    joins the cluster of the nearest centroid, then a few Lloyd's iterations over all nodes
 //!    refine them (rather than the paper's interpolation, as every node's features are at
-//!    hand anyway).
+//!    hand anyway); or e-means, mini-batch k-means over all the nodes, does
+//!    ([`KMeans::EMeans`], faster when `k` is large).
 //!
 //! The Laplacian is the *regularized* one (Amini A. A. et al., ["Pseudo-likelihood methods for
 //! community detection in large sparse networks"](https://doi.org/10.1214/13-AOS1138); Qin T. and
@@ -33,6 +34,7 @@
 //! a column; every row of a product is computed by one thread, in arc order; sums over nodes are
 //! of fixed blocks, added in order.
 
+use super::kmeans;
 use crate::graph;
 use crate::graph::*;
 use crate::shared_slice::*;
@@ -78,6 +80,47 @@ pub enum SpectralEngine {
     Exact,
 }
 
+/// How [`SpectralClustering`] clusters the nodes' features (the last step, see the [module
+/// docs](self)).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum KMeans {
+    /// k-means++ and Lloyd's iterations on a sample of the nodes
+    /// ([`sample`](SpectralOptions::sample), from [`restarts`](SpectralOptions::restarts)
+    /// seeds), every node then joining its nearest centroid, refined by
+    /// [`refine`](SpectralOptions::refine) Lloyd's iterations over all of them: `1 + refine`
+    /// passes over the nodes, each of `O(n k d)`. The default.
+    #[default]
+    Lloyd,
+    /// e-means (Bessa et al., ["e-means: outperforming k-means (in one-tenth the
+    /// epochs)"](https://arxiv.org/abs/2611.09501)) over all the nodes: mini-batch k-means,
+    /// each cluster's count and sum an exponential moving average of its batches', its step
+    /// decaying by a cosine, and clusters left (almost) empty revived by splitting large
+    /// ones. `epochs` passes over the nodes, of `O(n k d)` each, so it pays when `k` is large
+    /// (in the hundreds or more), where Lloyd's passes take most of the time. Its labels are
+    /// the last epoch's (each node's nearest centroid as it was then).
+    EMeans {
+        /// Passes over the nodes (at least 1).
+        epochs: usize,
+        /// Nodes per batch; `None` for the paper's law, `≈ 0.035 k^0.13 n^0.88 epochs^0.81`
+        /// (8 times smaller for `d <= 16`), to a power of 2.
+        batch: Option<usize>,
+        /// The initial step, `α` (in `(0, 1]`); `None` for the paper's law, `≈ 0.82 k^-0.46
+        /// batch^0.9 n^-0.45 epochs^-0.11`.
+        step: Option<f64>,
+    },
+}
+
+impl KMeans {
+    /// e-means' defaults: 3 epochs, the batch and the step by the paper's laws.
+    pub const fn e_means() -> Self {
+        KMeans::EMeans {
+            epochs: 3,
+            batch: None,
+            step: None,
+        }
+    }
+}
+
 /// How [`SpectralClustering`] clusters. [`SpectralOptions::new`]`(k)` gives the defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpectralOptions {
@@ -106,12 +149,17 @@ pub struct SpectralOptions {
     /// Features per node (`d`); `None` for `⌈4 ln n'⌉`, `n'` the sample's size.
     pub features: Option<usize>,
     /// Nodes k-means++ and Lloyd's iterations first cluster (`n'`); `None` for
-    /// `max(20k, 2k ln k)`, or every node, if fewer.
+    /// `max(20k, 2k ln k)`, or every node, if fewer. Also sets the default `d`, whichever
+    /// [`kmeans`](Self::kmeans).
     pub sample: Option<usize>,
-    /// k-means runs on the sample, from different seeds, the least inertia winning.
+    /// k-means runs on the sample, from different seeds, the least inertia winning
+    /// ([`KMeans::Lloyd`]'s only).
     pub restarts: usize,
-    /// Lloyd's iterations over all nodes, after they join the nearest centroids.
+    /// Lloyd's iterations over all nodes, after they join the nearest centroids
+    /// ([`KMeans::Lloyd`]'s only).
     pub refine: usize,
+    /// How the features are clustered.
+    pub kmeans: KMeans,
     /// The seed of every random choice.
     pub seed: u64,
     /// How nodes are embedded.
@@ -140,6 +188,7 @@ impl SpectralOptions {
             sample: None,
             restarts: 4,
             refine: 3,
+            kmeans: KMeans::Lloyd,
             seed: 0x5eed,
             engine: SpectralEngine::Compressive,
             subspace_degree: 16,
@@ -183,7 +232,7 @@ pub struct SpectralClustering<'a, N: graph::N, E: graph::E, Ix: graph::IndexType
 }
 
 /// Rows a thread takes at a time.
-const ROWS: usize = 1024;
+pub(super) const ROWS: usize = 1024;
 
 /// Runs `f(begin, end)` on `n` rows, in chunks of [`ROWS`] taken by `threads` threads as they
 /// finish: `f`'s results, in chunk order (so that their sum is the same whatever the threads).
@@ -218,7 +267,7 @@ fn chunks<T: Send>(n: usize, threads: usize, f: &(dyn Fn(usize, usize) -> T + Sy
 
 /// SplitMix64: random bits from a counter.
 #[inline(always)]
-fn mix(mut x: u64) -> u64 {
+pub(super) fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -227,13 +276,13 @@ fn mix(mut x: u64) -> u64 {
 
 /// Random bits of `seed`, a row and a column.
 #[inline(always)]
-fn bits(seed: u64, row: usize, col: usize) -> u64 {
+pub(super) fn bits(seed: u64, row: usize, col: usize) -> u64 {
     mix(mix(seed ^ mix(row as u64)) ^ col as u64)
 }
 
 /// A uniform `(0, 1)` of random bits.
 #[inline(always)]
-fn uniform(b: u64) -> f64 {
+pub(super) fn uniform(b: u64) -> f64 {
     ((b >> 11) as f64 + 0.5) / (1u64 << 53) as f64
 }
 
@@ -1148,114 +1197,8 @@ fn cut_off(mu: &[f64], k: usize) -> f64 {
     hi
 }
 
-/// The squared distance between a row and a centroid.
-#[inline(always)]
-fn distance(x: impl Iterator<Item = f64>, c: &[f64]) -> f64 {
-    x.zip(c).map(|(a, b)| (a - b) * (a - b)).sum()
-}
-
-/// The nearest of `centroids` (`k × d`, row-major) to a row: its index (the least, of equals)
-/// and squared distance.
-#[inline(always)]
-fn nearest(row: &[f64], centroids: &[f64], d: usize) -> (usize, f64) {
-    let mut best = (0, f64::INFINITY);
-    for (c, centroid) in centroids.chunks_exact(d).enumerate() {
-        let dist = distance(row.iter().copied(), centroid);
-        if dist < best.1 {
-            best = (c, dist);
-        }
-    }
-    best
-}
-
-/// k-means of `points` (`n × d`, row-major): k-means++ seeding (Arthur and Vassilvitskii), then
-/// Lloyd's iterations until no point moves (at most 100), from `restarts` seeds, keeping the
-/// least inertia. The centroids (`k × d`).
-fn kmeans(
-    points: &[f64],
-    d: usize,
-    k: usize,
-    restarts: usize,
-    seed: u64,
-    threads: usize,
-) -> Vec<f64> {
-    let n = points.len() / d;
-    let row = |i: usize| &points[i * d..i * d + d];
-    let mut best = (f64::INFINITY, vec![]);
-    for restart in 0..restarts.max(1) {
-        let seed = mix(seed ^ mix(restart as u64 + 1));
-        // k-means++
-        let mut centroids = Vec::with_capacity(k * d);
-        let first = (mix(seed) % n as u64) as usize;
-        centroids.extend_from_slice(row(first));
-        let mut closest: Vec<f64> = (0..n)
-            .map(|i| distance(row(i).iter().copied(), row(first)))
-            .collect();
-        for c in 1..k {
-            let total: f64 = closest.iter().sum();
-            let pick = if total > 0. {
-                let mut target = uniform(bits(seed, c, 0)) * total;
-                let mut pick = n - 1;
-                for (i, &w) in closest.iter().enumerate() {
-                    if target < w {
-                        pick = i;
-                        break;
-                    }
-                    target -= w;
-                }
-                pick
-            } else {
-                (bits(seed, c, 1) % n as u64) as usize
-            };
-            centroids.extend_from_slice(row(pick));
-            for (i, cl) in closest.iter_mut().enumerate() {
-                *cl = cl.min(distance(row(i).iter().copied(), row(pick)));
-            }
-        }
-        // Lloyd's
-        let mut assignment = vec![usize::MAX; n];
-        let mut inertia = f64::INFINITY;
-        for _ in 0..100 {
-            let found = chunks(n, threads, &|begin, end| {
-                (begin..end)
-                    .map(|i| nearest(row(i), &centroids, d))
-                    .collect::<Vec<_>>()
-            });
-            let mut moved = false;
-            inertia = 0.;
-            for (i, (c, dist)) in found.into_iter().flatten().enumerate() {
-                moved |= assignment[i] != c;
-                assignment[i] = c;
-                inertia += dist;
-            }
-            if !moved {
-                break;
-            }
-            let mut sums = vec![0f64; k * d];
-            let mut sizes = vec![0usize; k];
-            for (i, &c) in assignment.iter().enumerate() {
-                sizes[c] += 1;
-                for (s, x) in sums[c * d..c * d + d].iter_mut().zip(row(i)) {
-                    *s += x;
-                }
-            }
-            for c in 0..k {
-                if sizes[c] > 0 {
-                    for j in 0..d {
-                        centroids[c * d + j] = sums[c * d + j] / sizes[c] as f64;
-                    }
-                }
-            }
-        }
-        if inertia < best.0 {
-            best = (inertia, centroids);
-        }
-    }
-    best.1
-}
-
 /// Clusters the rows of `features` (`n × d`) into `k` (see the [module docs](self)): rows
-/// normalized, k-means on a sample, then every row to its nearest centroid, refined.
+/// normalized, then clustered as [`SpectralOptions::kmeans`] says.
 fn cluster_rows<W: Weight>(
     features: &Block<W>,
     d: usize,
@@ -1264,10 +1207,6 @@ fn cluster_rows<W: Weight>(
     threads: usize,
     options: &SpectralOptions,
 ) -> Vec<usize> {
-    let sample = options
-        .sample
-        .unwrap_or_else(|| (20 * k).max((2. * k as f64 * (k as f64).ln()).ceil() as usize))
-        .clamp(k, n);
     // rows normalized
     {
         let mut f = features.shared();
@@ -1288,73 +1227,55 @@ fn cluster_rows<W: Weight>(
         let _ = &mut f;
     }
 
-    // k-means on a sample, then every node to its nearest centroid, refined
     let f = features.shared();
-    let row = |u: usize| -> Vec<f64> { (u * d..u * d + d).map(|i| f.get(i).to_f64()).collect() };
-    let picked: Vec<usize> = if sample >= n {
-        (0..n).collect()
-    } else {
-        // the `sample` nodes of least hashes: a uniform sample, the same whatever the order
-        let mut keyed: Vec<(u64, usize)> = chunks(n, threads, &|begin, end| {
-            (begin..end)
-                .map(|u| (bits(options.seed ^ 0x5a, u, 0), u))
-                .collect::<Vec<_>>()
-        })
-        .into_iter()
-        .flatten()
-        .collect();
-        keyed.select_nth_unstable(sample - 1);
-        keyed.truncate(sample);
-        let mut picked: Vec<usize> = keyed.into_iter().map(|p| p.1).collect();
-        picked.sort_unstable();
-        picked
-    };
-    let points: Vec<f64> = picked.iter().flat_map(|&u| row(u)).collect();
-    let mut centroids = kmeans(&points, d, k, options.restarts, options.seed, threads);
-    let mut labels = vec![0usize; n];
-    for iteration in 0..=options.refine {
-        let found = chunks(n, threads, &|begin, end| {
-            let mut sums = vec![0f64; k * d];
-            let mut sizes = vec![0usize; k];
-            let assigned: Vec<usize> = (begin..end)
-                .map(|u| {
-                    let r = row(u);
-                    let c = nearest(&r, &centroids, d).0;
-                    sizes[c] += 1;
-                    for (s, x) in sums[c * d..c * d + d].iter_mut().zip(&r) {
-                        *s += x;
-                    }
-                    c
-                })
-                .collect();
-            (assigned, sums, sizes)
-        });
-        let mut sums = vec![0f64; k * d];
-        let mut sizes = vec![0usize; k];
-        let mut at = 0;
-        for (assigned, s, z) in found {
-            for c in assigned {
-                labels[at] = c;
-                at += 1;
-            }
-            for (a, b) in sums.iter_mut().zip(s) {
-                *a += b;
-            }
-            for (a, b) in sizes.iter_mut().zip(z) {
-                *a += b;
-            }
+    let read = |u: usize, x: &mut [f64]| {
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = f.get(u * d + i).to_f64();
         }
-        if iteration < options.refine {
-            for c in 0..k {
-                if sizes[c] > 0 {
-                    for j in 0..d {
-                        centroids[c * d + j] = sums[c * d + j] / sizes[c] as f64;
-                    }
-                }
+    };
+    let points = kmeans::Points { n, d, read: &read };
+    match options.kmeans {
+        // k-means on a sample, then every node to its nearest centroid, refined
+        KMeans::Lloyd => {
+            let sample = options
+                .sample
+                .unwrap_or_else(|| kmeans::default_sample(k))
+                .clamp(k, n);
+            let picked: Vec<usize> = if sample >= n {
+                (0..n).collect()
+            } else {
+                // the `sample` nodes of least hashes: a uniform sample, the same whatever the order
+                let mut keyed: Vec<(u64, usize)> = chunks(n, threads, &|begin, end| {
+                    (begin..end)
+                        .map(|u| (bits(options.seed ^ 0x5a, u, 0), u))
+                        .collect::<Vec<_>>()
+                })
+                .into_iter()
+                .flatten()
+                .collect();
+                keyed.select_nth_unstable(sample - 1);
+                keyed.truncate(sample);
+                let mut picked: Vec<usize> = keyed.into_iter().map(|p| p.1).collect();
+                picked.sort_unstable();
+                picked
+            };
+            let mut sampled = vec![0f64; picked.len() * d];
+            for (&u, x) in picked.iter().zip(sampled.chunks_exact_mut(d)) {
+                read(u, x);
             }
+            let centroids = kmeans::lloyd(&sampled, d, k, options.restarts, options.seed, threads);
+            kmeans::refine(&points, centroids, options.refine, threads)
+        }
+        KMeans::EMeans {
+            epochs,
+            batch,
+            step,
+        } => {
+            let batch = batch.unwrap_or_else(|| kmeans::default_batch(n, k, d, epochs));
+            let step = step.unwrap_or_else(|| kmeans::default_step(n, k, batch, epochs));
+            kmeans::emeans(&points, k, epochs, batch, step, options.seed, threads).1
         }
     }
-    labels
 }
 
 impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
@@ -1406,6 +1327,23 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
         ] {
             if x < 2 {
                 return Err(format!("error the {name} must be at least 2, not {x}").into());
+            }
+        }
+        if let KMeans::EMeans {
+            epochs,
+            batch,
+            step,
+        } = options.kmeans
+        {
+            if epochs == 0 || batch == Some(0) {
+                return Err(
+                    "error e-means needs at least 1 epoch, of batches of at least 1".into(),
+                );
+            }
+            if let Some(step) = step
+                && !(step > 0. && step <= 1.)
+            {
+                return Err(format!("error e-means' step must be in (0, 1], not {step}").into());
             }
         }
         let threads = g.thread_num().max(1);
@@ -1575,7 +1513,7 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, W: Weight>
             }
             let sample = options
                 .sample
-                .unwrap_or_else(|| (20 * k).max((2. * k as f64 * (k as f64).ln()).ceil() as usize))
+                .unwrap_or_else(|| kmeans::default_sample(k))
                 .clamp(k, n);
             let d = options
                 .features
@@ -2001,6 +1939,64 @@ pub(crate) mod test {
         assert!(found.windows(2).all(|f| f[0] == f[1]));
     }
 
+    /// e-means finds planted partitions too, the same whatever the threads; its options are
+    /// checked.
+    #[test]
+    fn e_means_finds_planted_partitions() {
+        let (edges, truth) = planted(6, 200, 0.08, 0.003, 4);
+        let options = SpectralOptions {
+            kmeans: KMeans::e_means(),
+            ..SpectralOptions::new(6)
+        };
+        let mut found = vec![];
+        for threads in [1u8, 3, 8] {
+            let g = graph::<()>(&format!("e_means_{threads}"), 1200, &edges, threads);
+            let mut s = SpectralClustering::<_, _, _, f32>::new(&g, options).unwrap();
+            let got = labels(s.communities());
+            assert!(
+                nmi(&got, &truth) > 0.95,
+                "{threads} threads: nmi {}",
+                nmi(&got, &truth)
+            );
+            found.push(got);
+            s.drop_cache().unwrap();
+        }
+        assert!(found.windows(2).all(|f| f[0] == f[1]));
+
+        let g = graph::<()>("e_means_bad", 10, &[(0, 1, 1.)], 2);
+        for kmeans in [
+            KMeans::EMeans {
+                epochs: 0,
+                batch: None,
+                step: None,
+            },
+            KMeans::EMeans {
+                epochs: 1,
+                batch: Some(0),
+                step: None,
+            },
+            KMeans::EMeans {
+                epochs: 1,
+                batch: None,
+                step: Some(0.),
+            },
+            KMeans::EMeans {
+                epochs: 1,
+                batch: None,
+                step: Some(1.5),
+            },
+        ] {
+            let options = SpectralOptions {
+                kmeans,
+                ..SpectralOptions::new(2)
+            };
+            assert!(
+                SpectralClustering::<_, _, _, f64>::new(&g, options).is_err(),
+                "{kmeans:?}"
+            );
+        }
+    }
+
     /// Disjoint cliques: exactly, clusters numbered by their least node.
     #[test]
     fn separates_cliques() {
@@ -2322,5 +2318,60 @@ pub(crate) mod test {
             SpectralEmbedding::<_, _, _, f64>::new_directed(&g, EmbeddingOptions::new(4)).unwrap();
         assert!(e.converged());
         e.drop_cache().unwrap();
+    }
+
+    /// Lloyd's against e-means, end to end, on sparse planted partitions (mean degree 16, 60% of
+    /// arcs within blocks): time, NMI and modularity.
+    ///
+    /// `cargo test --release --lib -- --ignored kmeans_end_to_end_bench --nocapture`
+    #[test]
+    #[ignore]
+    fn kmeans_end_to_end_bench() {
+        for (n, k) in [(1 << 18, 64), (1 << 18, 256), (1 << 18, 1024)] {
+            let size = n / k;
+            let mut edges = vec![];
+            for u in 0..n {
+                for e in 0..8 {
+                    let b = bits(77, u, e);
+                    let v = if uniform(b) < 0.6 {
+                        (u / size) * size + (mix(b) % size as u64) as usize
+                    } else {
+                        (mix(b) % n as u64) as usize
+                    };
+                    if v != u {
+                        edges.push((u, v, 1.));
+                    }
+                }
+            }
+            let truth: Vec<usize> = (0..n).map(|u| u / size).collect();
+            let threads = std::thread::available_parallelism().map_or(4, |t| t.get()) as u8;
+            let g = graph::<()>(&format!("bench_{k}"), n, &edges, threads);
+            for (name, kmeans) in [
+                ("Lloyd's", KMeans::Lloyd),
+                ("e-means", KMeans::e_means()),
+                (
+                    "e-means 5",
+                    KMeans::EMeans {
+                        epochs: 5,
+                        batch: None,
+                        step: None,
+                    },
+                ),
+            ] {
+                let options = SpectralOptions {
+                    kmeans,
+                    ..SpectralOptions::new(k)
+                };
+                let started = std::time::Instant::now();
+                let mut s = SpectralClustering::<_, _, _, f32>::new(&g, options).unwrap();
+                let elapsed = started.elapsed();
+                println!(
+                    "n {n} k {k:>5} {name:>9}: {elapsed:>8.2?} nmi {:.3} modularity {:.4}",
+                    nmi(&labels(s.communities()), &truth),
+                    s.partition_modularity()
+                );
+                s.drop_cache().unwrap();
+            }
+        }
     }
 }

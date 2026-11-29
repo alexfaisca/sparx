@@ -42,8 +42,8 @@ use sparx::communities::label_propagation::{
     LabelPropagation, LpaDirection, LpaEngine, LpaOptions,
 };
 use sparx::communities::spectral::{
-    EmbeddingOptions, SpectralClustering, SpectralEmbedding, SpectralEngine, SpectralMatrix,
-    SpectralOptions,
+    EmbeddingOptions, KMeans, SpectralClustering, SpectralEmbedding, SpectralEngine,
+    SpectralMatrix, SpectralOptions,
 };
 use sparx::components::{
     biconnected::Biconnectivity, strong::StronglyConnectedComponents, weak::ConnectedComponents,
@@ -2080,9 +2080,14 @@ macro_rules! graph_class {
             /// (the Bethe Hessian: unweighted graphs; weaker clusters). `k=None` chooses `k`: the
             /// exact engine by the Laplacian's largest eigengap, or the Bethe Hessian's negative
             /// eigenvalues, among `max_k` (at most 512); the compressive one, with `"bethe"`
-            /// only, roughly (`"k_estimate"` ± `"k_error"`). `precision` is the blocks' (`"f32"`
-            /// halves their memory). The same whatever the threads.
-            #[pyo3(signature = (k, *, matrix = "laplacian", engine = "compressive", regularization = None, filter_degree = 64, moments = 128, probes = 16, features = None, sample = None, restarts = 4, refine = 3, seed = 0x5eed, max_k = 4096, subspace_degree = 16, tolerance = 1e-5, max_iterations = 500, precision = "f32"))]
+            /// only, roughly (`"k_estimate"` ± `"k_error"`). `kmeans` clusters the features:
+            /// `"lloyd"` (k-means on a `sample`, from `restarts` seeds, every node then joining
+            /// its nearest centroid, refined by `refine` Lloyd's iterations) or `"e-means"`
+            /// (mini-batch k-means over all nodes, `epochs` passes in `batch`es, its initial
+            /// `step` decaying; batch and step by the paper's laws by default: faster when `k`
+            /// is large). `precision` is the blocks' (`"f32"` halves their memory). The same
+            /// whatever the threads.
+            #[pyo3(signature = (k, *, matrix = "laplacian", engine = "compressive", regularization = None, filter_degree = 64, moments = 128, probes = 16, features = None, sample = None, restarts = 4, refine = 3, kmeans = "lloyd", epochs = 3, batch = None, step = None, seed = 0x5eed, max_k = 4096, subspace_degree = 16, tolerance = 1e-5, max_iterations = 500, precision = "f32"))]
             #[allow(clippy::too_many_arguments)]
             fn spectral_clustering<'py>(
                 &self,
@@ -2098,6 +2103,10 @@ macro_rules! graph_class {
                 sample: Option<usize>,
                 restarts: usize,
                 refine: usize,
+                kmeans: &str,
+                epochs: usize,
+                batch: Option<usize>,
+                step: Option<f64>,
                 seed: u64,
                 max_k: usize,
                 subspace_degree: usize,
@@ -2115,6 +2124,15 @@ macro_rules! graph_class {
                         )));
                     }
                 };
+                let kmeans = match kmeans {
+                    "lloyd" => KMeans::Lloyd,
+                    "e-means" => KMeans::EMeans { epochs, batch, step },
+                    _ => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown kmeans {kmeans:?}: expected 'lloyd' or 'e-means'"
+                        )));
+                    }
+                };
                 let options = SpectralOptions {
                     k,
                     matrix,
@@ -2127,6 +2145,7 @@ macro_rules! graph_class {
                     sample,
                     restarts,
                     refine,
+                    kmeans,
                     seed,
                     engine,
                     subspace_degree,

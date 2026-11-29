@@ -6,6 +6,17 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
 
 ### Added
 
+* `spectral::KMeans`, how `SpectralClustering` clusters the nodes' features
+  (`SpectralOptions::kmeans`; `kmeans=` in Python): `Lloyd` (the default, as before) or `EMeans`,
+  e-means (Bessa et al., ["e-means: outperforming k-means (in one-tenth the
+  epochs)"](https://arxiv.org/abs/2611.09501)), mini-batch k-means over all the nodes, whose
+  clusters' counts and sums are moving averages, its step decaying by a cosine, clusters left
+  nearly empty revived by splitting large ones (`epochs`, and `batch` and `step`, by the paper's
+  laws by default; `epochs=`, `batch=`, `step=` in Python). Faster when `k` is large (1.6 times
+  at `k = 1024` on planted partitions, end to end), the same whatever the threads. **Breaking**
+  for code building `SpectralOptions` field by field (rather than from `SpectralOptions::new`):
+  the new field must be given.
+
 * The `nvidia` feature: `gpu::CudaBackend`, a `GpuBackend` on CUDA (NVIDIA GPUs, through
   `cudarc`), with CUDA kernels for *HyperBall* (`HyperBallInner::new_gpu`) and per-edge triangle
   counts (`Triangles::new_gpu`), compiled at runtime by NVRTC for the device found: building needs
@@ -24,6 +35,14 @@ All notable changes to `sparx-graph` (the Rust crate) and its Python bindings.
   `sparx.set_memory_policy`, `sparx.memory_policy` and `hyperball(memory=...)`.
 
 ### Changed
+
+* `SpectralClustering`'s k-means (Lloyd's, the default) is faster: nearest centroids are found
+  as `|x|² - 2 x·c + |c|²`, eight nodes at a time (2.5 to 5.6 times the distances' scan it
+  replaces), and k-means++ seeding is parallel (it was sequential, most of the time at large `k`).
+  Its k-means of 262,144 nodes' features, `k = 1024`, 16 threads: 6.6 s, rather than 10.1. Its clusters
+  may differ slightly from before (distances rounded differently), the same whatever the threads
+  still. Its passes over all the nodes no longer keep a `k × d` sum for every 1024 of them (16 GB
+  at 10 million nodes, `k = 4096`), only for at most 64 parts.
 
 * **Breaking:** `GpuBackend::triangles` takes its counts as `&mut [C]`, `C` a `gpu::GpuCount`
   (`u8`, `u16` or `u32`), rather than `&mut [u32]`: devices count in the result's own width

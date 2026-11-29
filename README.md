@@ -1020,6 +1020,13 @@ are the same whatever the threads.
   clusters down to the detectability threshold, past the Laplacian's, given a higher
   `filter_degree` and more `moments`. Its negative eigenvalues' count estimates `k` (`k: None`),
   roughly: `k_estimate()` gives the count and its standard error.
+- `KMeans::EMeans` (`SpectralOptions::kmeans`; `kmeans="e-means"` in Python) clusters the
+  features by e-means (Bessa et al., 2026) instead: mini-batch k-means over all the nodes, its
+  clusters' counts and sums moving averages, k-means++ seeded. It pays when `k` is large: on
+  planted partitions of 262,144 nodes (mean degree 16, 40% of arcs across blocks, 16 threads), the
+  whole clustering took 4.9 s rather than 8.1 s at `k = 1024` (NMI 0.989 either way), about as long
+  at `k = 256`, and slightly longer at `k = 64`, where Lloyd's restarts find a little more (NMI
+  0.977, against 0.960).
 - Memory: three blocks of `d ≈ 4 ln(sample)` features per node, `f32` or `f64` (`W`).
 
 On a planted partition of a million nodes (mean degree 16, 64 blocks), against GVE-Leiden (32
