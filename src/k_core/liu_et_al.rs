@@ -394,11 +394,16 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
     let mut k = 0usize;
     // number of vertices not yet peeled
     let remaining_global = AtomicUsize::new(node_count - total_dead_nodes);
-    let frontier = SharedQueueMut::<Ix>::from_shared_slice(frontier.shared_slice());
-    let swap = SharedQueueMut::<Ix>::from_shared_slice(swap.shared_slice());
+    // each thread's handles on the frontier (in its pop phase, empty: each round begins by
+    // emptying it to push to) and the next one; their phase changes are barriers of all threads
     // (sleeping, not spinning: with hyperthreads, threads spinning at a subround's end would slow
     // those still peeling on the same cores)
-    let synchronize = std::sync::Barrier::new(threads);
+    let mut frontiers = SharedQueueMut::<Ix>::from_shared_slice(frontier.shared_slice())
+        .popping(threads)
+        .into_iter();
+    let mut swaps = SharedQueueMut::<Ix>::from_shared_slice(swap.shared_slice())
+        .pushing(threads)
+        .into_iter();
     // the frontier's next chunk to peel (threads take chunks as they finish theirs: peeling
     // cascades, through the local stacks, vary widely)
     let next_chunk = AtomicUsize::new(0);
@@ -407,10 +412,9 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
         for tid in 0..threads {
             let degree = &degree;
             let alive = alive.shared_slice();
-            let mut frontier = frontier.clone();
-            let mut swap = swap.clone();
-            let (remaining_global, synchronize, next_chunk) =
-                (&remaining_global, &synchronize, &next_chunk);
+            let mut frontier = frontiers.next().expect("a handle per thread");
+            let mut swap = swaps.next().expect("a handle per thread");
+            let (remaining_global, next_chunk) = (&remaining_global, &next_chunk);
 
             let start = std::cmp::min(tid * thread_load, node_count);
             let end = std::cmp::min(start + thread_load, node_count);
@@ -430,7 +434,8 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
                     let mut overflow: Vec<Ix> = vec![];
 
                     while remaining_global.load(Ordering::Relaxed) > 0 {
-                        synchronize.wait();
+                        // (a barrier, the last thread in emptying the frontier)
+                        let pushing = frontier.into_pushing();
                         // build initial frontier = all vertices with degree <= k that are still active.
                         for u in start..end {
                             if alive.get(u).load(Ordering::Relaxed) && degree.get(u).count() <= k {
@@ -439,14 +444,14 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
                             }
                         }
                         if !found.is_empty() {
-                            let _ = frontier.push_slice(&found);
+                            let _ = pushing.push_slice(&found);
                             found.clear();
                         }
                         if tid == 0 {
                             next_chunk.store(0, Ordering::Relaxed);
                         }
 
-                        synchronize.wait();
+                        frontier = pushing.into_popping();
 
                         if frontier.is_empty() {
                             // past the largest degree, which fits a `Cx`, all are peeled
@@ -478,7 +483,7 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
                                 else {
                                     break;
                                 };
-                                for u in nodes.as_slice().iter() {
+                                for u in nodes.iter() {
                                     // set coreness and decrement neighbour degrees
                                     let u = u.index();
                                     *coreness.get_mut(u) = Cx::from_usize(k);
@@ -546,14 +551,15 @@ pub(crate) fn liu_peel<Ix: graph::IndexType, Cx: CoreCount>(
                                 remaining_global.fetch_sub(peeled, Ordering::Relaxed);
                             }
 
-                            synchronize.wait();
-
-                            swap = std::mem::replace(&mut frontier, swap).clear();
+                            // every thread done peeling the frontier and pushing the next one (a
+                            // barrier), the next becomes the frontier
+                            let next = swap.into_popping();
                             if tid == 0 {
                                 next_chunk.store(0, Ordering::Relaxed);
                             }
-
-                            synchronize.wait();
+                            // (a barrier, the last thread in emptying the old frontier)
+                            swap = frontier.into_pushing();
+                            frontier = next;
                         }
                         if k == Cx::MAX && remaining_global.load(Ordering::Relaxed) > 0 {
                             return Err(format!("error overflow when adding to k ({k} + 1)").into());

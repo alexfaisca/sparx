@@ -22,6 +22,7 @@ use std::fmt::Display;
 use std::fs::{OpenOptions, create_dir_all, metadata};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 // Checout matchtigs
@@ -1346,18 +1347,14 @@ pub mod defaults {
 }
 
 fn next_run_id() -> u128 {
-    static mut CTR: u64 = 0;
+    static CTR: AtomicU64 = AtomicU64::new(0);
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as u128;
     let pid = std::process::id() as u128;
-    // SAFETY: `CTR` is only touched here, and this is only called from the main thread (the
-    // profiling loop `main` runs), so its accesses never race.
-    let c = unsafe {
-        CTR = CTR.wrapping_add(1);
-        CTR as u128
-    };
+    // (`fetch_add` wraps on overflow, as the counter did)
+    let c = CTR.fetch_add(1, Ordering::Relaxed).wrapping_add(1) as u128;
     (secs << 32) ^ (pid << 16) ^ c
 }
 

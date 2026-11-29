@@ -9,19 +9,10 @@ Known issues and planned work, most important first.
   nothing: fine for integers and floats, undefined behaviour for a `bool` that isn't 0 or 1.
   Require a marker for types valid whatever their bytes (like `bytemuck::AnyBitPattern`), next to
   `ZeroInit`. No runtime cost.
-- **`SharedSlice::abstract_mem(.., mmapped = false)` clones dangle.** `AbstractedProceduralMemory`
-  derives `Clone`, which copies the view's pointer into the original's `Vec`: once the original is
-  dropped, the clone reads freed memory. Implement `Clone` by hand (the view pointing at the
-  clone's own `Vec`), or remove the `Vec` mode if nothing uses it. Crate internal.
-- **`SharedQueueMut`'s contract isn't enforced by types.** Pushes may not run concurrently with
-  pops (see its docs): every user alternates phases, but nothing stops a new one from mixing them.
-  A push handle and a pop handle, each borrowing the queue mutably, would enforce it at no cost.
-- **Unchecked ranges, by choice (hot loops).** `SharedSlice::slice` (`start <= end`),
-  `SharedQueueMut::slice` (`start` when `end` is clamped) and `write_shared_slice[_mut]`
-  (`from + len <= slice.len`) leave these to their callers, crate internal. Documented in their
-  `SAFETY` comments; revisit if a caller ever derives them from input.
-- **`static mut CTR` in [src/main.rs](src/main.rs)** assumes the CLI is single threaded. Make it
-  an `AtomicU64`.
+- **Unchecked ranges, by choice (hot loops).** `SharedSlice::slice` (`start <= end`) and
+  `write_shared_slice[_mut]` (`from + len <= slice.len`) leave these to their callers, crate
+  internal. Documented in their `SAFETY` comments; revisit if a caller ever derives them from
+  input.
 
 ## Verification
 

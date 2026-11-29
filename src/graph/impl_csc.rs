@@ -15,18 +15,17 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> GraphM
         &self,
     ) -> Result<AbstractedProceduralMemory<Ix>, Box<dyn std::error::Error>> {
         let er_fn = self.build_cache_filename(CacheFile::EdgeReciprocal, None)?;
-        let dud = Vec::new();
         match OpenOptions::new().read(true).open(er_fn.as_str()) {
             Ok(i) => {
                 let len = i.metadata().unwrap().len() as usize / std::mem::size_of::<Ix>();
-                SharedSlice::<Ix>::abstract_mem(&er_fn, dud, len, true)
+                SharedSlice::<Ix>::abstract_mem(&er_fn, len)
             }
             Err(_) => {
                 self.build_reciprocal_edge_index()?;
                 match OpenOptions::new().read(true).open(er_fn.as_str()) {
                     Ok(i) => {
                         let len = i.metadata().unwrap().len() as usize / std::mem::size_of::<Ix>();
-                        SharedSlice::<Ix>::abstract_mem(&er_fn, dud, len, true)
+                        SharedSlice::<Ix>::abstract_mem(&er_fn, len)
                     }
                     Err(e) => Err(format!("error can't abst mem for edge_reciprocal {e}").into()),
                 }
@@ -38,18 +37,17 @@ impl<N: crate::graph::N, E: crate::graph::E, Ix: crate::graph::IndexType> GraphM
         &self,
     ) -> Result<AbstractedProceduralMemory<Ix>, Box<dyn std::error::Error>> {
         let eo_fn = self.build_cache_filename(CacheFile::EdgeOver, None)?;
-        let dud = Vec::new();
         match OpenOptions::new().read(true).open(eo_fn.as_str()) {
             Ok(i) => {
                 let len = i.metadata().unwrap().len() as usize / std::mem::size_of::<Ix>();
-                SharedSlice::<Ix>::abstract_mem(&eo_fn, dud, len, true)
+                SharedSlice::<Ix>::abstract_mem(&eo_fn, len)
             }
             Err(_) => {
                 self.build_reciprocal_edge_index()?;
                 match OpenOptions::new().read(true).open(eo_fn.as_str()) {
                     Ok(i) => {
                         let len = i.metadata().unwrap().len() as usize / std::mem::size_of::<Ix>();
-                        SharedSlice::<Ix>::abstract_mem(&eo_fn, dud, len, true)
+                        SharedSlice::<Ix>::abstract_mem(&eo_fn, len)
                     }
                     Err(e) => Err(format!("error can't abst mem for edge_over {e}").into()),
                 }

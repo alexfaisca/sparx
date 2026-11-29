@@ -1,3 +1,4 @@
+use crossbeam::utils::CachePadded;
 use memmap2::{Mmap, MmapMut, MmapOptions};
 use std::{
     fmt::Debug,
@@ -272,13 +273,13 @@ zero_init_tuple!(A, B, C, D);
 // SAFETY: a `MaybeUninit` is valid whatever its bytes, zeros included.
 unsafe impl<T> ZeroInit for std::mem::MaybeUninit<T> {}
 
+/// A read-only memmapped file's `T`s. Clones share the map (an `Arc`), which the view points
+/// into, so it lives as long as any of them.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct AbstractedProceduralMemory<T> {
     slice: SharedSlice<T>,
     mmap: Arc<Mmap>,
-    _vec: Vec<T>,
-    mmapped: bool,
 }
 
 #[derive(Debug)]
@@ -362,25 +363,87 @@ pub struct SharedSliceMut<T> {
     len: usize,
 }
 
-/// A multi-producer, multi-consumer queue over a [`SharedSliceMut`]'s memory (its contract
-/// applies), with atomic indices: pushes claim slots with `write`, pops with `read`, and `len`
-/// counts pushed elements.
-///
-/// # Contract
+/// A queue over a [`SharedSliceMut`]'s memory (its contract applies), with atomic indices:
+/// pushes claim slots with `write`, pops with `read`, and `len` counts pushed elements.
 ///
 /// Pushes may run concurrently with each other, and pops with each other, but **not pushes with
-/// pops on the same queue**: a push claims its slot, writes it, then counts it in `len`, so with
-/// pushes finishing out of order `len` may cover a slot claimed but not yet written, which a
-/// concurrent pop would read. Every user alternates phases instead (all pushes, a barrier or a
-/// join, then pops; or one thread doing both), which keeps push and pop free of any per-element
-/// synchronization: a hot loop's cost.
-#[derive(Clone)]
+/// pops**: a push claims its slot, writes it, then counts it in `len`, so with pushes finishing
+/// out of order `len` may cover a slot claimed but not yet written, which a concurrent pop would
+/// read. The types enforce it, which keeps push and pop free of any per-element synchronization
+/// (a hot loop's cost): one thread owning a [`SharedQueueMut`] pushes and pops in any order
+/// (`&mut self`), and threads sharing one hold a [`Pushing`] or a [`Popping`] handle each, all
+/// switching phase together at the queue's barrier.
 pub(crate) struct SharedQueueMut<T> {
-    pub ptr: *mut T,
+    core: QueueCore<T>,
+}
+
+/// A [`SharedQueueMut`]'s memory and indices. Its unsafe methods' callers keep pushes and pops
+/// from running concurrently.
+struct QueueCore<T> {
+    ptr: *mut T,
     max: usize,
-    read: Arc<AtomicUsize>,
-    write: Arc<AtomicUsize>,
-    len: Arc<AtomicUsize>,
+    // (on lines of their own: pushes contend for `write` and `len`, pops for `read`)
+    read: CachePadded<AtomicUsize>,
+    write: CachePadded<AtomicUsize>,
+    len: CachePadded<AtomicUsize>,
+}
+
+/// A queue shared by a fixed number of threads, each holding one [`Pushing`] or [`Popping`]
+/// handle: the barrier counts them all.
+struct PhasedQueue<T> {
+    core: QueueCore<T>,
+    barrier: PhaseBarrier,
+}
+
+/// A thread's handle on a shared [`SharedQueueMut`] in its push phase: no thread pops it until
+/// every handle has become a [`Popping`] one ([`into_popping`](Self::into_popping)). Not `Clone`:
+/// the queue's barrier counts the handles made.
+pub(crate) struct Pushing<T> {
+    q: Arc<PhasedQueue<T>>,
+}
+
+/// A thread's handle on a shared [`SharedQueueMut`] in its pop phase: no thread pushes to it
+/// until every handle has become a [`Pushing`] one ([`into_pushing`](Self::into_pushing), which
+/// empties it). Not `Clone`: the queue's barrier counts the handles made.
+pub(crate) struct Popping<T> {
+    q: Arc<PhasedQueue<T>>,
+}
+
+/// A barrier of `parties` threads (sleeping, as [`std::sync::Barrier`]), whose last thread in
+/// runs a closure before any is let out.
+struct PhaseBarrier {
+    parties: usize,
+    /// Threads waiting, and the generation they wait in.
+    state: std::sync::Mutex<(usize, usize)>,
+    all_in: std::sync::Condvar,
+}
+
+impl PhaseBarrier {
+    fn new(parties: usize) -> Self {
+        Self {
+            parties,
+            state: std::sync::Mutex::new((0, 0)),
+            all_in: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Waits for all `parties` threads, the last one in running `last` first. Everything each
+    /// thread did before waiting happens before what any does after (the mutex orders them).
+    fn wait(&self, last: impl FnOnce()) {
+        // (a thread panicking under the lock poisons it; the counts are still consistent)
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = state.1;
+        state.0 += 1;
+        if state.0 == self.parties {
+            last();
+            *state = (0, generation.wrapping_add(1));
+            self.all_in.notify_all();
+        } else {
+            while state.1 == generation {
+                state = self.all_in.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
 }
 
 // Views shared across threads hand out `&T`s from several of them (and, the mutable ones,
@@ -398,11 +461,12 @@ unsafe impl<T: Send + Sync> Send for SharedSliceMut<T> {}
 // SAFETY: as for `Send` above, under the shared slice contract (3).
 unsafe impl<T: Send + Sync> Sync for SharedSliceMut<T> {}
 
-// SAFETY: its indices are `Arc<AtomicUsize>`s; its slots are a `SharedSliceMut`'s memory (shared
-// slice contract), claimed by atomic index updates, and pushes don't overlap pops (its contract).
-unsafe impl<T: Send + Sync> Send for SharedQueueMut<T> {}
-// SAFETY: as for `Send` above, under `SharedQueueMut`'s contract (no pushes concurrent with pops).
-unsafe impl<T: Send + Sync> Sync for SharedQueueMut<T> {}
+// SAFETY: its indices are atomics; its slots are a `SharedSliceMut`'s memory (shared slice
+// contract), each claimed by one thread's atomic index update, and the methods that write or read
+// them are unsafe, their callers keeping pushes apart from pops (`SharedQueueMut`'s handles).
+unsafe impl<T: Send + Sync> Send for QueueCore<T> {}
+// SAFETY: as for `Send` above: shared, it's only written through those unsafe methods.
+unsafe impl<T: Send + Sync> Sync for QueueCore<T> {}
 
 impl<T> Clone for SharedSlice<T> {
     #[inline(always)]
@@ -435,12 +499,7 @@ impl<T> AbstractedProceduralMemory<T> {
         let (slice, mmap) = SharedSlice::<T>::from_file(&file)?;
         let mmap = Arc::new(mmap);
 
-        Ok(AbstractedProceduralMemory {
-            slice,
-            mmap,
-            _vec: Vec::new(),
-            mmapped: true,
-        })
+        Ok(AbstractedProceduralMemory { slice, mmap })
     }
     #[inline(always)]
     pub(crate) fn shared_slice(&self) -> SharedSlice<T> {
@@ -459,8 +518,8 @@ impl<T> AbstractedProceduralMemory<T> {
 
     #[inline(always)]
     pub fn as_slice(&self) -> &[T] {
-        // SAFETY: `slice` views `self.mmap` or `self._vec`, owned by `self` and so alive for the
-        // borrow (contract 2), its `len` checked against their sizes when made (contract 1). The
+        // SAFETY: `slice` views `self.mmap`, kept alive by `self`'s `Arc` for the borrow (contract
+        // 2), its `len` checked against the map's size when made (contract 1). The
         // file's bytes are taken to be valid `T`s (plain data): not checked.
         unsafe { std::slice::from_raw_parts(self.slice.ptr, self.slice.len) }
     }
@@ -703,11 +762,10 @@ impl<T> SharedSlice<T> {
         unsafe { Some(std::slice::from_raw_parts(self.ptr.add(start), end - start)) }
     }
 
+    /// The first `len` `T`s of the file at `mfn`, memmapped read-only.
     pub fn abstract_mem(
         mfn: &str,
-        vec: Vec<T>,
         len: usize,
-        mmapped: bool,
     ) -> Result<AbstractedProceduralMemory<T>, Box<dyn std::error::Error>> {
         let file = OpenOptions::new().read(true).open(mfn)?;
         // SAFETY: a read-only map, sound while no one truncates or rewrites `mfn` in place (the
@@ -715,28 +773,12 @@ impl<T> SharedSlice<T> {
         let mmap = unsafe { MmapOptions::new().map(&file)? };
         let mmap = Arc::new(mmap);
 
-        // Ensure the memory is properly aligned
-        if mmapped && (size_of::<T>() == 0 && mmap.len() != 1 || mmap.len() < size_of::<T>() * len)
-        {
+        if size_of::<T>() == 0 && mmap.len() != 1 || mmap.len() < size_of::<T>() * len {
             return Err("file length is too small for the amount of elements requested".into());
-        } else if !mmapped && vec.len() < len {
-            return Err("vec length is too small for the amount of elements requested".into());
         }
 
-        let slice: SharedSlice<T> = {
-            if mmapped {
-                SharedSlice::<T>::new(mmap.as_ptr() as *const T, len)
-            } else {
-                SharedSlice::<T>::new(vec.as_ptr(), len)
-            }
-        };
-
-        Ok(AbstractedProceduralMemory {
-            slice,
-            _vec: vec,
-            mmap,
-            mmapped,
-        })
+        let slice = SharedSlice::<T>::new(mmap.as_ptr() as *const T, len);
+        Ok(AbstractedProceduralMemory { slice, mmap })
     }
 }
 
@@ -1103,37 +1145,36 @@ impl<T> SharedSliceMut<T> {
     }
 }
 
-#[allow(dead_code)]
-impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
-    pub(crate) fn from_shared_slice(slice: SharedSliceMut<T>) -> Self {
-        SharedQueueMut::<T> {
+impl<T: Copy> QueueCore<T> {
+    fn new(slice: SharedSliceMut<T>) -> Self {
+        Self {
             ptr: slice.ptr,
             max: slice.len,
-            read: Arc::new(AtomicUsize::new(0)),
-            write: Arc::new(AtomicUsize::new(0)),
-            len: Arc::new(AtomicUsize::new(0)),
+            read: CachePadded::new(AtomicUsize::new(0)),
+            write: CachePadded::new(AtomicUsize::new(0)),
+            len: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    #[inline(always)]
+    fn len(&self) -> usize {
         self.len.load(Ordering::Relaxed)
     }
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len.load(Ordering::Relaxed) == 0
-    }
 
-    /// Pushes `slice` whole, returning where it starts, or `None` if it doesn't fit. Like
-    /// [`push`](Self::push), a failed push isn't undone: the queue stays full afterwards, even
-    /// for slices that would have fit. Handing the claimed slots back instead would race: with
-    /// pushes failing concurrently, a give-back can lower the write index under another failed
-    /// push's claim, whose own give-back later hands a slot already handed out a second time.
-    pub(crate) fn push_slice(&mut self, slice: &[T]) -> Option<usize> {
+    /// See [`SharedQueueMut::push_slice`].
+    ///
+    /// # Safety
+    ///
+    /// No pop runs concurrently.
+    #[inline(always)]
+    unsafe fn push_slice(&self, slice: &[T]) -> Option<usize> {
         let write_idx = self.write.fetch_add(slice.len(), Ordering::SeqCst);
         // `<=`: a slice filling the queue exactly fits
         if write_idx + slice.len() <= self.max {
             // SAFETY: `write_idx..write_idx + slice.len()` is within `max` (checked) and claimed by
-            // the `fetch_add`: the write index only grows, so no other push claims any of it. No
-            // pop runs meanwhile (`SharedQueueMut`'s contract).
+            // the `fetch_add`: the write index only grows (but when emptied, with no push
+            // running), so no other push claims any of it. No pop reads it meanwhile (this
+            // function's precondition). Overwrites `T: Copy`s: nothing to drop.
             unsafe {
                 std::ptr::copy_nonoverlapping(slice.as_ptr(), self.ptr.add(write_idx), slice.len());
             };
@@ -1144,11 +1185,17 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
         }
     }
 
-    pub(crate) fn push(&mut self, el: T) -> Option<usize> {
+    /// See [`SharedQueueMut::push`].
+    ///
+    /// # Safety
+    ///
+    /// No pop runs concurrently.
+    #[inline(always)]
+    unsafe fn push(&self, el: T) -> Option<usize> {
         let write_idx = self.write.fetch_add(1, Ordering::SeqCst);
         if write_idx < self.max {
-            // SAFETY: `write_idx < max` (checked), a slot claimed by the `fetch_add`; no pop runs
-            // meanwhile (`SharedQueueMut`'s contract). Overwrites a `T: Copy`: nothing to drop.
+            // SAFETY: `write_idx < max` (checked), a slot claimed by the `fetch_add`; no pop reads
+            // it meanwhile (this function's precondition). Overwrites a `T: Copy`: nothing to drop.
             unsafe { *self.ptr.add(write_idx) = el };
             self.len.fetch_add(1, Ordering::SeqCst);
             Some(write_idx)
@@ -1157,10 +1204,14 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
         }
     }
 
-    /// Never decrement length! read from beginning to avoid contention problems with concurrent
-    /// pop()s (not concurrent push()es: see the type's contract).
-    pub(crate) fn pop(&mut self) -> Option<T> {
-        let idx = self
+    /// See [`SharedQueueMut::pop`].
+    ///
+    /// # Safety
+    ///
+    /// No push runs concurrently.
+    #[inline(always)]
+    unsafe fn pop(&self) -> Option<T> {
+        let offset = self
             .read
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |x| {
                 if x < self.len.load(Ordering::SeqCst) {
@@ -1169,19 +1220,19 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
                     None
                 }
             })
-            .ok();
-        if let Some(offset) = idx {
-            // SAFETY: `offset < len <= max`, claimed by the update above, and pushed: no push runs
-            // concurrently (`SharedQueueMut`'s contract), so it's written and not being written.
-            Some(unsafe { *self.ptr.add(offset) })
-        } else {
-            None
-        }
+            .ok()?;
+        // SAFETY: `offset < len <= max`, claimed by the update above, and pushed: no push runs
+        // concurrently (this function's precondition), so it's written and not being written.
+        Some(unsafe { *self.ptr.add(offset) })
     }
 
-    /// Pops up to `max` elements at once (fewer contended updates than [`pop`](Self::pop)ping
-    /// them one by one), or `None` if the queue is empty.
-    pub(crate) fn pop_chunk(&mut self, max: usize) -> Option<&[T]> {
+    /// See [`SharedQueueMut::pop_chunk`].
+    ///
+    /// # Safety
+    ///
+    /// No push runs while the chunk is used.
+    #[inline(always)]
+    unsafe fn pop_chunk(&self, max: usize) -> Option<&[T]> {
         let start = self
             .read
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |x| {
@@ -1194,71 +1245,189 @@ impl<T: Debug + Copy + Clone + Eq> SharedQueueMut<T> {
             })
             .ok()?;
         let end = std::cmp::min(start + max, self.len.load(Ordering::SeqCst));
-        // SAFETY: `start..end` was claimed (exclusively) by the update above, and was pushed
+        // SAFETY: `start..end` (`start < len`, `end <= len <= max`) was claimed (exclusively) by
+        // the update above, and was pushed; no push writes it while borrowed (precondition).
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(start), end - start) })
     }
 
-    #[inline(always)]
-    pub(crate) fn as_ptr(&self) -> *const T {
-        self.ptr
-    }
-
-    #[inline(always)]
-    pub(crate) fn as_mut_ptr(&mut self) -> *mut T {
-        self.ptr
-    }
-
-    #[inline(always)]
-    pub(crate) fn as_slice(&self) -> &[T] {
-        // SAFETY: `len() <= max`, the pushed slots, in valid alive memory (shared slice contract
-        // 1, 2); no push writes them meanwhile (`SharedQueueMut`'s contract).
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len()) }
-    }
-
-    #[inline(always)]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
-        // SAFETY: as `as_slice`; no clone of the queue accesses these slots while borrowed (shared
-        // slice contract 3, not enforced: clones share the memory).
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len()) }
-    }
-
-    #[allow(unused_mut)]
-    #[inline(always)]
-    pub(crate) fn slice(&self, start: usize, end: usize) -> Option<SharedSliceMut<T>> {
-        let start = if start < self.read.load(Ordering::Relaxed) {
-            self.read.load(Ordering::Relaxed)
-        } else {
-            start
-        };
-        let end = if end > self.len.load(Ordering::Relaxed) {
-            self.len.load(Ordering::Relaxed)
-        } else {
-            if end < start {
-                return None;
-            }
-            end
-        };
-        // SAFETY: needs `start <= end <= len <= max`. Only checked when `end <= len`: for
-        // `end > len` (clamped to `len`), `start <= len` is the caller's, NOT checked (else
-        // `ptr.add(start)` leaves the allocation and `end - start` wraps).
-        unsafe { Some(SharedSliceMut::new(self.ptr.add(start), end - start)) }
-    }
-
-    /// A view of the queue's whole memory, `max` slots, ignoring its indices.
+    /// See [`SharedQueueMut::slice`].
     ///
     /// # Safety
     ///
-    /// The view bypasses the queue's slot claiming: the caller must not access through it slots
-    /// that pushes or pops on the queue (or its clones) access meanwhile (shared slice contract 3).
-    pub(crate) unsafe fn raw_slice(&self) -> SharedSliceMut<T> {
-        SharedSliceMut::new(self.ptr, self.max)
+    /// No push runs while the slice is used.
+    #[inline(always)]
+    unsafe fn slice(&self, start: usize, end: usize) -> Option<&[T]> {
+        let start = start.max(self.read.load(Ordering::Relaxed));
+        let end = end.min(self.len.load(Ordering::Relaxed));
+        if end < start {
+            return None;
+        }
+        // SAFETY: `start <= end <= len <= max` (checked): pushed slots, in valid alive memory
+        // (shared slice contract 1, 2); no push writes them while borrowed (precondition).
+        Some(unsafe { std::slice::from_raw_parts(self.ptr.add(start), end - start) })
     }
 
-    pub(crate) fn clear(self) -> Self {
+    /// Empties the queue (resets its indices).
+    fn clear(&self) {
         self.read.store(0, Ordering::SeqCst);
         self.write.store(0, Ordering::SeqCst);
         self.len.store(0, Ordering::SeqCst);
-        self
+    }
+}
+
+#[allow(dead_code)]
+impl<T: Copy> SharedQueueMut<T> {
+    /// An empty queue over `slice`'s memory, of as many slots.
+    pub(crate) fn from_shared_slice(slice: SharedSliceMut<T>) -> Self {
+        Self {
+            core: QueueCore::new(slice),
+        }
+    }
+
+    /// The elements pushed, popped ones included.
+    #[inline(always)]
+    pub(crate) fn len(&self) -> usize {
+        self.core.len()
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Pushes `slice` whole, returning where it starts, or `None` if it doesn't fit. Like
+    /// [`push`](Self::push), a failed push isn't undone: the queue stays full afterwards, even
+    /// for slices that would have fit. Handing the claimed slots back instead would race: with
+    /// pushes failing concurrently, a give-back can lower the write index under another failed
+    /// push's claim, whose own give-back later hands a slot already handed out a second time.
+    #[inline(always)]
+    pub(crate) fn push_slice(&mut self, slice: &[T]) -> Option<usize> {
+        // SAFETY: `&mut self`: no pop runs meanwhile.
+        unsafe { self.core.push_slice(slice) }
+    }
+
+    /// Pushes `el`, returning its slot, or `None` if the queue is full.
+    #[inline(always)]
+    pub(crate) fn push(&mut self, el: T) -> Option<usize> {
+        // SAFETY: `&mut self`: no pop runs meanwhile.
+        unsafe { self.core.push(el) }
+    }
+
+    /// Pops the oldest element not yet popped, or `None` if there's none. Never decrements the
+    /// length: pops read from the beginning.
+    #[inline(always)]
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        // SAFETY: `&mut self`: no push runs meanwhile.
+        unsafe { self.core.pop() }
+    }
+
+    /// Pops up to `max` elements at once (fewer contended updates than [`pop`](Self::pop)ping
+    /// them one by one), or `None` if the queue is empty.
+    #[inline(always)]
+    pub(crate) fn pop_chunk(&mut self, max: usize) -> Option<&[T]> {
+        // SAFETY: the chunk borrows `self` mutably: no push runs while it's used.
+        unsafe { self.core.pop_chunk(max) }
+    }
+
+    /// The elements pushed in `start..end`, not yet popped: `start` is raised to the first
+    /// element not popped, and `end` lowered to the length. `None` if they cross.
+    #[inline(always)]
+    pub(crate) fn slice(&self, start: usize, end: usize) -> Option<&[T]> {
+        // SAFETY: the slice borrows `self`: no push (`&mut self`) runs while it's used.
+        unsafe { self.core.slice(start, end) }
+    }
+
+    /// Empties the queue.
+    pub(crate) fn clear(&mut self) {
+        self.core.clear();
+    }
+
+    /// The queue, shared by `threads` threads (each taking one of the handles), in its push phase.
+    pub(crate) fn pushing(self, threads: usize) -> Vec<Pushing<T>> {
+        let q = Arc::new(PhasedQueue {
+            core: self.core,
+            barrier: PhaseBarrier::new(threads.max(1)),
+        });
+        (0..threads.max(1))
+            .map(|_| Pushing { q: q.clone() })
+            .collect()
+    }
+
+    /// The queue, shared by `threads` threads (each taking one of the handles), in its pop phase.
+    pub(crate) fn popping(self, threads: usize) -> Vec<Popping<T>> {
+        self.pushing(threads)
+            .into_iter()
+            .map(|p| Popping { q: p.q })
+            .collect()
+    }
+}
+
+#[allow(dead_code)]
+impl<T: Copy> Pushing<T> {
+    /// As [`SharedQueueMut::push_slice`], concurrently with the other handles.
+    #[inline(always)]
+    pub(crate) fn push_slice(&self, slice: &[T]) -> Option<usize> {
+        // SAFETY: a `Pushing` handle exists: no handle of this queue is a `Popping` one until
+        // every one of them is (`into_popping`'s barrier), so no pop runs meanwhile.
+        unsafe { self.q.core.push_slice(slice) }
+    }
+
+    /// As [`SharedQueueMut::push`], concurrently with the other handles.
+    #[inline(always)]
+    pub(crate) fn push(&self, el: T) -> Option<usize> {
+        // SAFETY: as in `push_slice`.
+        unsafe { self.q.core.push(el) }
+    }
+
+    /// Ends this thread's pushes: waits for every handle's (as a barrier of all the threads
+    /// sharing the queue), then pops.
+    pub(crate) fn into_popping(self) -> Popping<T> {
+        self.q.barrier.wait(|| {});
+        Popping { q: self.q }
+    }
+}
+
+#[allow(dead_code)]
+impl<T: Copy> Popping<T> {
+    /// The elements pushed, popped ones included.
+    #[inline(always)]
+    pub(crate) fn len(&self) -> usize {
+        self.q.core.len()
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// As [`SharedQueueMut::pop`], concurrently with the other handles.
+    #[inline(always)]
+    pub(crate) fn pop(&self) -> Option<T> {
+        // SAFETY: a `Popping` handle exists: no handle of this queue is a `Pushing` one until
+        // every one of them is (`into_pushing`'s barrier), so no push runs meanwhile.
+        unsafe { self.q.core.pop() }
+    }
+
+    /// As [`SharedQueueMut::pop_chunk`], concurrently with the other handles.
+    #[inline(always)]
+    pub(crate) fn pop_chunk(&self, max: usize) -> Option<&[T]> {
+        // SAFETY: as in `pop`, while the chunk (borrowing this handle, which `into_pushing`
+        // consumes) is used.
+        unsafe { self.q.core.pop_chunk(max) }
+    }
+
+    /// As [`SharedQueueMut::slice`].
+    #[inline(always)]
+    pub(crate) fn slice(&self, start: usize, end: usize) -> Option<&[T]> {
+        // SAFETY: as in `pop_chunk`.
+        unsafe { self.q.core.slice(start, end) }
+    }
+
+    /// Ends this thread's pops: waits for every handle's (as a barrier of all the threads sharing
+    /// the queue), the last one in emptying the queue, then pushes.
+    pub(crate) fn into_pushing(self) -> Pushing<T> {
+        self.q.barrier.wait(|| self.q.core.clear());
+        Pushing { q: self.q }
     }
 }
 
@@ -2274,9 +2443,12 @@ mod tests {
 
         // Ask for a slice that starts before `read`; it should clamp to unread
         let s = q.slice(0, 6).expect("slice");
-        let s_ref = s.as_slice(); // SharedSliceMut<T> -> &[T]
         // Expect unread portion [3,4,5,6]
-        assert_eq!(s_ref, &[3, 4, 5, 6]);
+        assert_eq!(s, &[3, 4, 5, 6]);
+        // past the length, clamped; a start past it, crossing, `None` (rather than out of bounds)
+        assert_eq!(q.slice(4, 100), Some(&[5, 6][..]));
+        assert_eq!(q.slice(7, 100), None);
+        assert_eq!(q.slice(5, 4), None);
     }
 
     // --- clear() resets indices so pushes start from zero again ----------------
@@ -2287,11 +2459,76 @@ mod tests {
 
         assert_eq!(q.push(11), Some(0));
         assert_eq!(q.push(22), Some(1));
-        let mut q = q.clear(); // consumes and returns reset queue
+        q.clear();
 
         // After clear, start from 0 again
         assert_eq!(q.push(99), Some(0));
         assert_eq!(buf[0], 99);
+    }
+
+    // --- shared by threads: phases switch together, the queue emptied for pushes -------
+
+    #[test]
+    fn handles_switch_phases_together() {
+        let threads = 4;
+        let per_thread = 1000;
+        let (q, _buf) = make_queue_u64(threads * per_thread);
+        let handles = q.pushing(threads);
+        let rounds: Vec<Vec<u64>> = std::thread::scope(|s| {
+            let workers: Vec<_> = handles
+                .into_iter()
+                .enumerate()
+                .map(|(t, mut pushing)| {
+                    s.spawn(move || {
+                        let mut popped = vec![];
+                        for round in 0..3u64 {
+                            // each thread pushes its own values, half one by one
+                            let base = round * 1_000_000 + (t * per_thread) as u64;
+                            let values: Vec<u64> = (base..base + per_thread as u64).collect();
+                            let (ones, slice) = values.split_at(per_thread / 2);
+                            for &v in ones {
+                                pushing.push(v).expect("fits");
+                            }
+                            pushing.push_slice(slice).expect("fits");
+                            let popping = pushing.into_popping();
+                            // every thread's pushes are in, none lost
+                            assert_eq!(popping.len(), threads * per_thread);
+                            while let Some(chunk) = popping.pop_chunk(7) {
+                                popped.extend_from_slice(chunk);
+                            }
+                            while let Some(v) = popping.pop() {
+                                popped.push(v);
+                            }
+                            // emptied by the last thread in, before any pushes again
+                            pushing = popping.into_pushing();
+                        }
+                        popped
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        // every value pushed popped once, each round
+        let mut all: Vec<u64> = rounds.concat();
+        all.sort_unstable();
+        let want: Vec<u64> = (0..3u64)
+            .flat_map(|round| {
+                (0..(threads * per_thread) as u64).map(move |v| round * 1_000_000 + v)
+            })
+            .collect();
+        assert_eq!(all, want);
+    }
+
+    #[test]
+    fn handles_start_popping() {
+        let (mut q, _buf) = make_queue_u64(4);
+        q.push(5);
+        let mut handles = q.popping(1);
+        let popping = handles.pop().unwrap();
+        assert_eq!(popping.slice(0, 4), Some(&[5][..]));
+        assert_eq!(popping.pop(), Some(5));
+        let pushing = popping.into_pushing();
+        assert_eq!(pushing.push(6), Some(0), "emptied");
     }
 
     // --- pop from empty returns None -----------------------------------------

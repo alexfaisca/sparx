@@ -393,8 +393,14 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
         let mut l: usize = if peel_unsupported { 0 } else { 1 };
         let buff_size = 4096;
         let total_duds = Arc::new(AtomicUsize::new(0));
-        let curr = SharedQueueMut::<Ix>::from_shared_slice(curr.shared_slice());
-        let next = SharedQueueMut::<Ix>::from_shared_slice(next.shared_slice());
+        // each thread's handles on the current sub-level's queue and the next one's, both in
+        // their push phase; their phase changes are barriers of all threads
+        let mut currs = SharedQueueMut::<Ix>::from_shared_slice(curr.shared_slice())
+            .pushing(threads)
+            .into_iter();
+        let mut nexts = SharedQueueMut::<Ix>::from_shared_slice(next.shared_slice())
+            .pushing(threads)
+            .into_iter();
 
         thread::scope(|scope| {
             let mut res = Vec::new();
@@ -402,8 +408,8 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                 let mut todo = edge_count;
 
                 let s = s.clone();
-                let mut curr = curr.clone();
-                let mut next = next.clone();
+                let mut curr = currs.next().expect("a handle per thread");
+                let mut next = nexts.next().expect("a handle per thread");
                 let mut in_curr = in_curr.shared_slice();
                 let mut in_next = in_next.shared_slice();
                 let mut processed = processed.shared_slice();
@@ -487,20 +493,21 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                                 curr.push_slice(&buff[0..i]);
                                 i = 0;
                             }
-                            synchronize.wait();
+                            // (a barrier: every thread's pushes done)
+                            let mut popping = curr.into_popping();
 
-                            while !curr.is_empty() {
-                                todo = match todo.overflowing_sub(curr.len()) {
+                            while !popping.is_empty() {
+                                todo = match todo.overflowing_sub(popping.len()) {
                                     (r, false) => r,
                                     _ => {
                                         return Err(format!(
                                             "error overflow when decrementing todo ({todo} - {})",
-                                            curr.len()
+                                            popping.len()
                                         )
                                         .into());
                                     }
                                 };
-                                let to_process = curr.slice(0, curr.len()).ok_or_else(
+                                let to_process = popping.slice(0, popping.len()).ok_or_else(
                                     || -> Box<dyn std::error::Error + Send + Sync> {
                                         "error reading curr in pkt".into()
                                     },
@@ -508,12 +515,12 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
                                 synchronize.wait();
 
                                 // ProcessSubLevel
-                                let thread_load = curr.len().div_ceil(threads);
-                                let begin = std::cmp::min(tid * thread_load, curr.len());
-                                let end = std::cmp::min(begin + thread_load, curr.len());
+                                let thread_load = popping.len().div_ceil(threads);
+                                let begin = std::cmp::min(tid * thread_load, popping.len());
+                                let end = std::cmp::min(begin + thread_load, popping.len());
 
                                 // edges are claimed in chunks: one contended update per chunk
-                                while let Some(chunk) = curr.pop_chunk(POP_CHUNK) {
+                                while let Some(chunk) = popping.pop_chunk(POP_CHUNK) {
                                     for u_v in chunk {
                                         let u_v = u_v.index();
                                         let u = index.source(u_v);
@@ -551,32 +558,32 @@ impl<'a, N: graph::N, E: graph::E, Ix: graph::IndexType, Tx: TriangleCount, Dir:
 
                                 // the sub-level's edges are only marked processed once every thread
                                 // is done with them: until then, triangles between them must still be
-                                // seen (and counted once, by the `in_curr` tie-break above)
-                                synchronize.wait();
+                                // seen (and counted once, by the `in_curr` tie-break above). (A
+                                // barrier: every thread's pushes to the next sub-level done.)
+                                let next_popping = next.into_popping();
 
                                 if res.len() <= l {
                                     res.resize(l + 1, 0);
                                 }
-                                for e_idx in begin..end {
-                                    let edge = to_process.get(e_idx).index();
+                                for edge in &to_process[begin..end] {
+                                    let edge = edge.index();
                                     *processed.get_mut(edge) = true;
                                     *in_curr.get_mut(edge) = false;
                                     res[l] += 1;
                                 }
 
-                                synchronize.wait();
-
-                                if tid == 0 {
-                                    curr.clone().clear();
-                                }
-                                next = std::mem::replace(&mut curr, next);
+                                // (a barrier, the last thread in emptying this sub-level's queue,
+                                // which takes the next one's pushes)
+                                next = popping.into_pushing();
+                                popping = next_popping;
                                 in_next = std::mem::replace(&mut in_curr, in_next);
 
                                 synchronize.wait();
                                 synchronize.wait();
                             }
                             l += 1;
-                            synchronize.wait();
+                            // (a barrier: the next level pushes to the emptied queue)
+                            curr = popping.into_pushing();
                         }
 
                         synchronize.wait();
